@@ -155,21 +155,26 @@ void EimeTextService::handle_candidate_menu(size_t index, POINT position) {
     if (personal_ui_active_ || !user_preferences_) return;
     AddRef();
     auto hold = std::unique_ptr<EimeTextService, void(*)(EimeTextService*)>(this, [](EimeTextService* service) { service->Release(); });
-    const auto word = index < menu_candidates_.size() ? menu_candidates_[index] : WordReading{};
+    const auto word = menu_page_start_ < menu_candidates_.size() && index < menu_candidates_.size() - menu_page_start_
+        ? menu_candidates_[menu_page_start_ + index] : WordReading{};
     const auto draft = menu_composition_;
     const auto generation = menu_generation_;
     ITfContext* context = edit_context_;
     if (context) context->AddRef();
     auto context_hold = std::unique_ptr<ITfContext, void(*)(ITfContext*)>(context, [](ITfContext* value) { if (value) value->Release(); });
     try {
+        std::vector<std::string> group;
+        if (!word.reading.empty()) {
+            for (const auto& candidate : menu_candidates_) {
+                if (candidate.reading == word.reading) group.push_back(candidate.text);
+            }
+        }
         personal_ui_active_ = true;
         const auto command = candidate_window_.choose_menu(valid_user_word(word.reading, word.text), position);
         if (command == CandidateCommand::CreateWord || command == CandidateCommand::Manage) {
             show_user_dictionary_dialog(g_hInst, candidate_window_.hwnd(), user_preferences_, draft,
                 command == CandidateCommand::CreateWord ? word : WordReading{});
         } else if (command != CandidateCommand::None) {
-            std::vector<std::string> group;
-            for (const auto& candidate : trie_.lookup_exact(ZhuyinParser::parse_multi_syllables(word.reading))) group.push_back(candidate.text);
             const auto action = command == CandidateCommand::Top ? RankAction::Top : command == CandidateCommand::Up ? RankAction::Up :
                 command == CandidateCommand::Down ? RankAction::Down : RankAction::Reset;
             if (!user_preferences_->reorder(word.reading, word.text, action, group))
@@ -525,7 +530,8 @@ HRESULT EimeTextService::queue_edit(ITfContext* context, const std::string& comm
     snapshot.page = state_machine_->candidate_page();
     snapshot.pages = state_machine_->total_candidate_pages();
     snapshot.simplified = state_machine_->charset() == OutputCharset::Simplified;
-    for (size_t i = 0; i < snapshot.candidates.size(); ++i) snapshot.menu_candidates.push_back(state_machine_->candidate_word(i));
+    snapshot.menu_candidates = state_machine_->candidate_words();
+    snapshot.menu_page_start = snapshot.page * state_machine_->candidates_per_page();
     snapshot.composition_words = state_machine_->composition_words();
     EIME_TRACE(trace_.write("Enqueue", snapshot.trace_id, activation_generation_, pending_edits_.size() + 1));
     pending_edits_.push_back(std::move(snapshot));
@@ -1022,6 +1028,7 @@ POINT EimeTextService::get_fallback_caret_position() const {
 
 void EimeTextService::update_ui(const POINT& caret_pt, const EditSnapshot& snapshot) {
     menu_candidates_ = snapshot.menu_candidates;
+    menu_page_start_ = snapshot.menu_page_start;
     menu_composition_ = snapshot.composition_words;
     menu_generation_ = activation_generation_;
     if (!snapshot.candidates_open) {

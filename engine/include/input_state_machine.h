@@ -13,6 +13,7 @@
 #include "hanzi_conv.h"
 #include "../../sync/include/sync_journal.h"
 #include <string>
+#include <string_view>
 #include <vector>
 #include <algorithm>
 
@@ -86,8 +87,16 @@ public:
     size_t selected_in_page() const { return selected_in_page_; }
     WordReading candidate_word(size_t index_in_page) const {
         const size_t index = candidate_page_ * candidates_per_page() + index_in_page;
-        if (state_ != EngineState::CandidateOpen || index >= candidates_.size()) return {};
-        return {candidates_[index].text, reading_for(committed_syllables_, candidate_starts_[index], candidates_[index].syllable_length)};
+        return state_ == EngineState::CandidateOpen && index < candidates_.size()
+            ? candidate_word_at(index) : WordReading{};
+    }
+    std::vector<WordReading> candidate_words() const {
+        std::vector<WordReading> result;
+        if (state_ == EngineState::CandidateOpen) {
+            result.reserve(candidates_.size());
+            for (size_t i = 0; i < candidates_.size(); ++i) result.push_back(candidate_word_at(i));
+        }
+        return result;
     }
     std::vector<WordReading> composition_words() const {
         std::vector<WordReading> result;
@@ -810,10 +819,48 @@ private:
         }
 
         if (!candidates_.empty()) {
+            rank_candidates_in_context();
             candidate_page_ = 0;
             selected_in_page_ = 0;
             is_expanded_ = false;
             state_ = EngineState::CandidateOpen;
+        }
+    }
+
+    WordReading candidate_word_at(size_t index) const {
+        return {candidates_[index].text,
+            reading_for(committed_syllables_, candidate_starts_[index], candidates_[index].syllable_length)};
+    }
+
+    void rank_candidates_in_context() {
+        // Each group replaces the same reading. Score it against the current
+        // words just outside that span, leaving span order and fixed ranks intact.
+        for (size_t first = 0; first < candidates_.size();) {
+            const size_t start = candidate_starts_[first];
+            const size_t length = candidates_[first].syllable_length;
+            size_t last = first + 1;
+            while (last < candidates_.size() && candidate_starts_[last] == start &&
+                candidates_[last].syllable_length == length) {
+                ++last;
+            }
+            std::string_view previous;
+            std::string_view next;
+            for (const auto& word : last_viterbi_.words) {
+                if (word.start_syllable_idx + word.length == start) previous = word.text;
+                if (word.start_syllable_idx == start + length) next = word.text;
+            }
+            if (last - first > 1 && (!previous.empty() || !next.empty())) {
+                auto score = [&](const WordCandidate& word) {
+                    return word.log_prob + ViterbiDecoder::compute_transition_score(previous, word.text)
+                        + ViterbiDecoder::compute_transition_score(word.text, next);
+                };
+                std::stable_sort(candidates_.begin() + first, candidates_.begin() + last,
+                    [&](const WordCandidate& a, const WordCandidate& b) {
+                        if (a.manual_rank >= 0 || b.manual_rank >= 0) return a < b;
+                        return score(a) > score(b);
+                    });
+            }
+            first = last;
         }
     }
 

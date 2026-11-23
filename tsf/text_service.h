@@ -39,6 +39,7 @@ struct EditSnapshot {
     size_t pages = 0;
     bool simplified = false;
     std::vector<WordReading> menu_candidates;
+    size_t menu_page_start = 0;
     std::vector<WordReading> composition_words;
 };
 
@@ -100,6 +101,7 @@ private:
     CandidateWindow mode_toast_;
     std::shared_ptr<UserPreferencesStore> user_preferences_;
     std::vector<WordReading> menu_candidates_;
+    size_t menu_page_start_ = 0;
     std::vector<WordReading> menu_composition_;
     unsigned long menu_generation_ = 0;
     bool personal_ui_active_ = false;

@@ -923,6 +923,59 @@ bool test_tail_phrase_ranking() {
     return true;
 }
 
+bool test_contextual_ranking(eime::ZhuyinTrie& trie, const eime::ViterbiDecoder& decoder) {
+    eime::InputStateMachine sm(trie, decoder);
+    const std::pair<const char*, const char*> cases[] = {
+        {"ji3y94yji4u h4", "我再做一次"},
+        {"ji3y94yji4g4", "我在做事"},
+        {"ji3y94gji cj84", "我在說話"},
+        {"ji3y94fm4d04d04", "我再去看看"},
+        {"5k4u;4yji42k7cp3cl3", "這樣做得很好"},
+        {"rup wu0 cp3g4ck6tj fm4y.3y.3", "今天很適合出去走走"},
+        {"gj bj4z83u.3g6c.4cjo4vm03hji4y4", "輸入法有時候會選錯字"},
+        {"c96g4vu0 2/32/3d04", "還是先等等看"},
+    };
+    std::string out;
+    for (const auto& [keys, expected] : cases) {
+        sm.reset();
+        for (char key : std::string_view(keys)) sm.process_key(key, out);
+        EIME_ASSERT(sm.composition_text() == expected,
+            std::string(expected) + " 應在逐鍵輸入後組出，實際為: " + sm.composition_text());
+        sm.process_key('\r', out);
+        EIME_ASSERT(out == expected, "提交的文字須和組字一致");
+    }
+
+    // Neither homophone is part of a dictionary phrase in this fixture.
+    eime::ZhuyinTrie fixture;
+    fixture.insert(eime::ZhuyinParser::parse_multi_syllables("ㄗㄞˋ"), "在", 1000);
+    fixture.insert(eime::ZhuyinParser::parse_multi_syllables("ㄗㄞˋ"), "再", 100);
+    fixture.insert(eime::ZhuyinParser::parse_multi_syllables("ㄐㄧㄢˋ"), "見", 1000);
+    fixture.finalize_probabilities();
+    eime::ViterbiDecoder fixture_decoder(fixture);
+    eime::InputStateMachine fixture_sm(fixture, fixture_decoder);
+    for (char key : std::string_view("y94")) fixture_sm.process_key(key, out);
+    EIME_ASSERT(fixture_sm.composition_text() == "在", "無上下文時應沿用詞頻");
+    for (char key : std::string_view("ru04")) fixture_sm.process_key(key, out);
+    EIME_ASSERT(fixture_sm.composition_text() == "再見", "後文應能翻轉較低頻的同音字");
+    fixture_sm.process_special_key(eime::SpecialKey::Home, out);
+    fixture_sm.process_special_key(eime::SpecialKey::DownArrow, out);
+    auto page = fixture_sm.current_page_candidates();
+    EIME_ASSERT(page.size() == 2 && page.front().text == "再", "同讀音候選須依相鄰文字排序");
+
+    eime::UserPreferences preferences;
+    preferences.ranks["ㄗㄞˋ"] = {"在"};
+    fixture.set_user_preferences(preferences);
+    fixture_sm.reset();
+    for (char key : std::string_view("y94ru04")) fixture_sm.process_key(key, out);
+    fixture_sm.process_special_key(eime::SpecialKey::Home, out);
+    fixture_sm.process_special_key(eime::SpecialKey::DownArrow, out);
+    page = fixture_sm.current_page_candidates();
+    EIME_ASSERT(page.size() == 2 && page.front().text == "在", "固定順位須優先於語境評分");
+    fixture_sm.process_key('1', out);
+    EIME_ASSERT(fixture_sm.composition_text() == "在見", "手動選字仍須優先於語境修正");
+    return true;
+}
+
 static bool private_test_root_available() {
     wchar_t root[32768] = {};
     return GetEnvironmentVariableW(L"EIME_PRIVATE_DATA_DIR", root, 32768) > 0;
@@ -1038,6 +1091,7 @@ int main(int argc, char** argv) {
     ok = ok && test_private_preferences();
     ok = ok && test_append_phrase_stability();
     ok = ok && test_tail_phrase_ranking();
+    ok = ok && test_contextual_ranking(trie, decoder);
     ok = ok && test_zhuyin_parser();
     ok = ok && test_mid_sentence_cursor_edit(trie, decoder);
     ok = ok && test_multi_device_cloud_sync();
@@ -1055,7 +1109,7 @@ int main(int argc, char** argv) {
     ok = ok && test_four_column_and_leader_comma(trie, decoder);
 
     if (ok) {
-        std::cout << "\n[ALL TESTS PASSED] E-IME 全數 18 個核心測試模組通過。" << std::endl;
+        std::cout << "\n[ALL TESTS PASSED] E-IME 全數核心測試模組通過。" << std::endl;
         return 0;
     } else {
         std::cerr << "\n[TEST FAILED] 部分測試未通過！" << std::endl;
