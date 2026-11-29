@@ -33,9 +33,15 @@ struct ViterbiResult {
     double total_score = -1e9;
 };
 
+struct ViterbiConfig {
+    double length_bonus = 2.2;
+    double rewrite_cost = 1.25;
+};
+
 class ViterbiDecoder {
 public:
-    explicit ViterbiDecoder(const ZhuyinTrie& trie) : trie_(trie) {}
+    explicit ViterbiDecoder(const ZhuyinTrie& trie, ViterbiConfig config = {})
+        : trie_(trie), config_(config) {}
 
     ViterbiResult decode(
         const std::vector<Syllable>& syllables,
@@ -113,7 +119,7 @@ public:
                         const bool already_paid = pref_mod != 0 &&
                             std::find(edge_mod_ids.begin(), edge_mod_ids.end(), pref_mod) != edge_mod_ids.end();
                         const size_t new_breaks = edge_mod_ids.size() - (already_paid ? 1u : 0u);
-                        const double rewrite_cost = 1.25 * static_cast<double>(new_breaks);
+                        const double rewrite_cost = config_.rewrite_cost * static_cast<double>(new_breaks);
                         const double score = prefixes[i].score + base_edge_score - rewrite_cost +
                             score_transition(prefixes[i].context, text);
                         if (!found_prefix || score > best_score) {
@@ -167,7 +173,7 @@ public:
                         }
                     }
                 }
-                const double length_bonus = 2.2 * static_cast<double>(word.syllable_length - 1);
+                const double length_bonus = config_.length_bonus * static_cast<double>(word.syllable_length - 1);
                 extend(word.text, word.syllable_length, word.log_prob, word.log_prob + length_bonus, false, edge_mod_ids);
             }
 
@@ -243,22 +249,24 @@ private:
         static const std::unordered_map<std::string_view, std::vector<TransitionRule>> rules = {
             {"這", {{-4.0, {"各項", "各項目"}}}},
             {"那", {{-4.0, {"各項", "各項目"}}}},
-            {"這樣", {{4.5, {"的"}}, {2.5, {"做"}}, {-6.0, {"得"}}}},
-            {"那樣", {{4.5, {"的"}}, {2.5, {"做"}}, {-6.0, {"得"}}}},
-            {"我", {{4.5, {"的"}}}},
-            {"你", {{4.5, {"的"}}}},
-            {"他", {{4.5, {"的"}}}},
-            {"她", {{4.5, {"的"}}}},
-            {"它", {{4.5, {"的"}}}},
-            {"是", {{4.5, {"的"}}, {3.5, {"這樣"}}}},
-            {"好", {{4.5, {"的"}}}},
-            {"大", {{4.5, {"的"}}}},
-            {"真", {{4.5, {"的"}}}},
-            {"最", {{4.5, {"的"}}}},
-            {"建議", {{4.5, {"的"}}, {3.5, {"是"}}}},
-            {"想法", {{4.5, {"的"}}}},
-            {"意思", {{4.5, {"的"}}}},
-            {"說", {{4.5, {"的"}}}},
+            // Penalize invalid "得" instead of granting a positive bonus to single-char "X → 的",
+            // which otherwise splits multi-character words ending in X (e.g. 巨大的 → 各具+大+的).
+            {"這樣", {{2.5, {"做"}}, {-6.0, {"得"}}}},
+            {"那樣", {{2.5, {"做"}}, {-6.0, {"得"}}}},
+            {"我", {{-4.5, {"得"}}}},
+            {"你", {{-4.5, {"得"}}}},
+            {"他", {{-4.5, {"得"}}}},
+            {"她", {{-4.5, {"得"}}}},
+            {"它", {{-4.5, {"得"}}}},
+            {"是", {{-4.5, {"得"}}, {3.5, {"這樣"}}}},
+            {"好", {{-4.5, {"得"}}}},
+            {"大", {{-4.5, {"得"}}}},
+            {"真", {{-4.5, {"得"}}}},
+            {"最", {{-4.5, {"得"}}}},
+            {"建議", {{-4.5, {"得"}}, {3.5, {"是"}}}},
+            {"想法", {{-4.5, {"得"}}}},
+            {"意思", {{-4.5, {"得"}}}},
+            {"說", {{-4.5, {"得"}}}},
             {"覺", {{4.5, {"得"}}}},
             {"顯", {{4.5, {"得"}}}},
             {"變", {{4.5, {"得"}}}},
@@ -291,6 +299,7 @@ private:
     }
 
     const ZhuyinTrie& trie_;
+    ViterbiConfig config_;
 };
 
 } // namespace eime

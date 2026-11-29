@@ -169,6 +169,7 @@ if (BUILD_TESTING)
             "-DTEST_NAME=${name}"
             "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-runtime"
             "-DDICT=${CMAKE_CURRENT_SOURCE_DIR}/data/core_dict.txt"
+            "-DCORPUS=${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/regression_sentences.tsv"
             "-DNEEDS_DLL_ARG=${needs_dll_arg}"
             ${dll_option}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_test.cmake")

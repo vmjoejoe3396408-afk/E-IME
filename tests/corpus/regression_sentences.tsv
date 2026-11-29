@@ -1,0 +1,41 @@
+# E-IME Regression & Decoding Accuracy Corpus
+# Format: id\tdaqian_keys\texpected\tcategory\tnote
+CTX-001	ji3y94yji4u h4	我再做一次	context	再/在 語境區分：再做一次
+CTX-002	ji3y94yji4g4	我在做事	context	在/再 語境區分：在做事
+CTX-003	ji3y94gji cj84	我在說話	context	在/再 語境區分：在說話
+CTX-004	ji3y94fm4d04d04	我再去看看	context	再/在 語境區分：再去看看
+CTX-005	5k4u;4yji42k7cp3cl3	這樣做得很好	context	得/的 語境區分：做得很好
+CTX-006	rup wu0 cp3g4ck6tj fm4y.3y.3	今天很適合出去走走	context	日常長句連打
+CTX-007	gj bj4z83u.3g6c.4cjo4vm03hji4y4	輸入法有時候會選錯字	context	日常長句連打
+CTX-008	c96g4vu0 2/32/3d04	還是先等等看	context	日常口語句
+ISSUE-002	5k4ek4vu;4aj4	這個項目	issue	ISSUE-002：四聲量詞「這個」不被「各項目」搶詞
+ISSUE-003	284ej/ rm41l 	大工具包	issue	ISSUE-003：漸進輸入不被「大公」鎖死
+ISSUE-004	ul4ru42k65k4u;4yji4i 	要記得這樣做喔	issue	ISSUE-004：漸進重寫不鎖死在「藥劑」
+ISSUE-005	5k4dk3g4ek4rm42842k7e932j/4	這可是個巨大的改動	issue	ISSUE-005：不誤拆為「這可是各具大的改動」
+PAT-001	5k4g4ek4rm42842k7e932j/4	這是個巨大的改動	pattern-de	同型對照：四聲「是個」＋「巨大的」
+PAT-002	5k4g4u ek4rm42842k7e932j/4	這是一個巨大的改動	pattern-de	同型對照：「一個」＋「巨大的」
+PAT-003	u.3rm42842k7u/3vu;3	有巨大的影響	pattern-de	同型對照：不被低頻詞「有句」＋「大的」誤拆
+PAT-004	5k4g4ek4q;62842k7vu4wj/3	這是個龐大的系統	pattern-de	同型對照：雙字形容詞「龐大」＋「的」
+PAT-005	5k4g4ek4jo32842k7rm,62u/4	這是個偉大的決定	pattern-de	同型對照：雙字形容詞「偉大」＋「的」
+PAT-006	5k4g4ek4fu;62842k7ej/ rm4	這是個強大的工具	pattern-de	同型對照：雙字形容詞「強大」＋「的」
+PAT-007	u.3m032842k7aj41ul 	有遠大的目標	pattern-de	同型對照：雙字形容詞「遠大」＋「的」
+PAT-008	zo t;6rm42842k7e931u04	非常巨大的改變	pattern-de	同型對照：副詞＋「巨大的」
+PAT-009	u ek4wu0 5p 2k7vu;3z83	一個天真的想法	pattern-de	同型對照：雙字形容詞「天真」＋「的」
+PAT-010	w8 cp3bp45p 2k7ej/ yji4	他很認真的工作	pattern-de	同型對照：雙字詞「認真」＋「的」
+PAT-011	u.3ao3cl32k7cjo6u4	有美好的回憶	pattern-de	同型對照：雙字形容詞「美好」＋「的」
+PAT-012	5k4g4ek4ao3cl32k7rm,62u/4	這是個美好的決定	pattern-de	同型對照：「是個」＋「美好的」
+PAT-013	ji3gji 2k7cj84	我說的話	pattern-de	的/得 對照：說的話
+PAT-014	yjo42842k7e932j/4	最大的改動	pattern-de	的/得 對照：最大的
+PAT-015	cp32842k7e932j/4	很大的改動	pattern-de	的/得 對照：很大的
+PAT-016	cp3cl32k7ru04u4	很好的建議	pattern-de	的/得 對照：很好的
+PAT-017	ji32k72u04sl3	我的電腦	pattern-de	的/得 對照：我的
+PAT-018	su32k7vu;3z83	你的想法	pattern-de	的/得 對照：你的
+PAT-019	5k4u;42k7rm,62u/4	這樣的決定	pattern-de	的/得 對照：這樣的
+PAT-020	rm,62k7cp3cl3	覺得很好	pattern-de	得/的 對照：覺得很好
+REAL-001	183w8 ap71u04t/6hk4g4ru6	把他們變成測試集	real-user	實戰句：測試集
+REAL-002	z03zj42u,6294562l4ru,3rm,6jp4wu6	反覆迭代直到解決問題	real-user	實戰句：反覆迭代直到解決問題
+REAL-003	ji3ap7vm ul4e/4hj/ au/62k7g.32j04	我們需要更聰明的手段	real-user	實戰句：更聰明的手段
+REAL-004	fm,4bp4jp4wu6m06up u3c.4yji4tj e932j/4	確認問題原因以後做出改動	real-user	實戰句：做出改動
+REAL-005	aj4fu061p32u42k71031p3g4yjo4vup 2k7a87	目前本地的版本是最新的嗎	real-user	實戰句：目前本地的版本是最新的嗎
+REAL-006	bj6eji3ru,6eji31j4xu3vu;32k7cj84ru.4wul6h0 gj4	如果結果不理想的話就調參數	real-user	實戰句：調參數
+REAL-007	5k4ek4d9 z8 eji4t/6	這個開發過程	real-user	實戰句：這個開發過程

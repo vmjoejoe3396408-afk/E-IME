@@ -923,30 +923,93 @@ bool test_tail_phrase_ranking() {
     return true;
 }
 
+struct CorpusCase {
+    std::string id;
+    std::string keys;
+    std::string expected;
+    std::string category;
+    std::string note;
+};
+
+static bool load_regression_corpus(std::vector<CorpusCase>& cases) {
+    std::vector<std::filesystem::path> candidates;
+    if (const char* env_path = std::getenv("EIME_TEST_CORPUS"); env_path && *env_path) {
+        candidates.emplace_back(env_path);
+    }
+    candidates.emplace_back("tests/corpus/regression_sentences.tsv");
+    candidates.emplace_back("../tests/corpus/regression_sentences.tsv");
+
+    std::ifstream file;
+    for (const auto& candidate : candidates) {
+        file.open(candidate);
+        if (file.is_open()) break;
+        file.clear();
+    }
+    EIME_ASSERT(file.is_open(), "無法載入回歸語料集 tests/corpus/regression_sentences.tsv");
+
+    cases.clear();
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        std::vector<std::string> cols;
+        size_t start = 0;
+        while (true) {
+            const size_t tab = line.find('\t', start);
+            if (tab == std::string::npos) {
+                cols.push_back(line.substr(start));
+                break;
+            }
+            cols.push_back(line.substr(start, tab - start));
+            start = tab + 1;
+        }
+        if (cols.size() >= 3) {
+            cases.push_back({
+                cols[0],
+                cols[1],
+                cols[2],
+                cols.size() >= 4 ? cols[3] : "",
+                cols.size() >= 5 ? cols[4] : "",
+            });
+        }
+    }
+    EIME_ASSERT(!cases.empty(), "回歸語料集不得為空");
+    return true;
+}
+
 bool test_contextual_ranking(eime::ZhuyinTrie& trie, const eime::ViterbiDecoder& decoder) {
     eime::InputStateMachine sm(trie, decoder);
-    const std::pair<const char*, const char*> cases[] = {
-        {"ji3y94yji4u h4", "我再做一次"},
-        {"ji3y94yji4g4", "我在做事"},
-        {"ji3y94gji cj84", "我在說話"},
-        {"ji3y94fm4d04d04", "我再去看看"},
-        {"5k4u;4yji42k7cp3cl3", "這樣做得很好"},
-        {"rup wu0 cp3g4ck6tj fm4y.3y.3", "今天很適合出去走走"},
-        {"gj bj4z83u.3g6c.4cjo4vm03hji4y4", "輸入法有時候會選錯字"},
-        {"c96g4vu0 2/32/3d04", "還是先等等看"},
-        {"5k4ek4vu;4aj4", "這個項目"},
-        {"284ej/ rm41l ", "大工具包"},
-        {"ul4ru42k65k4u;4yji4i ", "要記得這樣做喔"},
-    };
+    std::vector<CorpusCase> cases;
+    if (!load_regression_corpus(cases)) return false;
     std::string out;
-    for (const auto& [keys, expected] : cases) {
+    size_t passed_sentences = 0;
+    size_t total_chars = 0;
+    size_t matched_chars = 0;
+    std::vector<std::string> failures;
+    for (const auto& tc : cases) {
         sm.reset();
-        for (char key : std::string_view(keys)) sm.process_key(key, out);
-        EIME_ASSERT(sm.composition_text() == expected,
-            std::string(expected) + " 應在逐鍵輸入後組出，實際為: " + sm.composition_text());
+        for (char key : std::string_view(tc.keys)) sm.process_key(key, out);
+        const std::string actual = sm.composition_text();
+        const auto exp_chars = eime::ViterbiDecoder::split_utf8_chars(tc.expected);
+        const auto act_chars = eime::ViterbiDecoder::split_utf8_chars(actual);
+        total_chars += exp_chars.size();
+        const size_t overlap = std::min(exp_chars.size(), act_chars.size());
+        for (size_t i = 0; i < overlap; ++i) {
+            if (exp_chars[i] == act_chars[i]) ++matched_chars;
+        }
         sm.process_key('\r', out);
-        EIME_ASSERT(out == expected, "提交的文字須和組字一致");
+        if (actual == tc.expected && out == tc.expected) {
+            ++passed_sentences;
+        } else {
+            failures.push_back("[" + tc.id + "] 預期=" + tc.expected + " 實際=" + actual + " (提交=" + out + ")");
+        }
     }
+    std::cout << "  -> [CORPUS] 句準確率: " << passed_sentences << "/" << cases.size()
+              << ", 字準確率: " << matched_chars << "/" << total_chars << std::endl;
+    for (const auto& failure : failures) {
+        std::cerr << "  -> [CORPUS FAIL] " << failure << std::endl;
+    }
+    EIME_ASSERT(failures.empty(), "回歸語料集有 " + std::to_string(failures.size()) + " 句未通過");
 
     // Neither homophone is part of a dictionary phrase in this fixture.
     eime::ZhuyinTrie fixture;

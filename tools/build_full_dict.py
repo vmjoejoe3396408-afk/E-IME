@@ -51,8 +51,8 @@ def main():
             if not word or not zhuyin:
                 continue
 
-            # 詞頻縮放：最高 900,000，最低 200,000
-            scaled_freq = min(900000, 200000 + freq * 150)
+            # 保留真實語料之 Zipf 詞頻動態範圍（最高 900,000，避免過高底線壓平罕詞與常詞差異）
+            scaled_freq = min(900000, 500 + freq * 200)
             key = (word, zhuyin)
             if key not in entries or entries[key] < scaled_freq:
                 entries[key] = scaled_freq
@@ -74,8 +74,8 @@ def main():
                 continue
             key = (char, zhuyin)
             if key not in entries:
-                # 罕用生僻單字保底頻率
-                entries[key] = 150000
+                # 罕用生僻單字保底頻率（嚴格低於 tsi.csv 語料條目）
+                entries[key] = 300
                 word_fallback_count += 1
 
     print(f"自 word.csv 保底補充罕用單字: {word_fallback_count} 條")
