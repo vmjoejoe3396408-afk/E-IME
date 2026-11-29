@@ -16,6 +16,7 @@
 #include <string_view>
 #include <vector>
 #include <algorithm>
+#include <optional>
 
 namespace eime {
 
@@ -129,14 +130,20 @@ public:
         return off;
     }
 
+    static size_t utf16_length(std::string_view text) {
+        size_t offset = 0;
+        for (unsigned char ch : text) {
+            if ((ch & 0xc0) != 0x80) offset += ch >= 0xf0 ? 2 : 1;
+        }
+        return offset;
+    }
+
     size_t utf16_offset_for_slot(size_t slot) const {
         size_t offset = 0;
         for (size_t i = 0; i < std::min(slot, last_viterbi_.per_syllable_chars.size()); ++i) {
             auto text = last_viterbi_.per_syllable_chars[i];
             if (charset_ == OutputCharset::Simplified) text = HanziConverter::to_simplified(text);
-            for (unsigned char ch : text) {
-                if ((ch & 0xc0) != 0x80) offset += ch >= 0xf0 ? 2 : 1;
-            }
+            offset += utf16_length(text);
         }
         return offset;
     }
@@ -462,6 +469,46 @@ public:
         }
         update_viterbi();
         state_ = EngineState::Composing;
+        return true;
+    }
+
+    // 處理組字中貼上 (Ctrl+V)：
+    // 單行短文字直接插入當前組字游標處；多行或長文字則在游標處拼接並一次提交，
+    // 同時透過 out_commit_caret_utf16 保留貼上結尾的精確游標位置。
+    bool process_paste(
+        const std::string& text,
+        std::string& out_commit_text,
+        std::optional<size_t>& out_commit_caret_utf16
+    ) {
+        out_commit_text.clear();
+        out_commit_caret_utf16.reset();
+        if (state_ == EngineState::Idle || text.empty()) return false;
+
+        const bool has_newline = text.find('\n') != std::string::npos || text.find('\r') != std::string::npos;
+        const auto chars = has_newline ? std::vector<std::string>{} : ViterbiDecoder::split_utf8_chars(text);
+        if (!has_newline && chars.size() <= 256) {
+            return process_literal(text, out_commit_text);
+        }
+
+        if (!current_syllable_.is_empty()) {
+            if (current_syllable_.tone == Tone::None) current_syllable_.tone = Tone::Tone1;
+            insert_completed_syllable(current_syllable_);
+            current_syllable_ = Syllable{};
+            component_order_.clear();
+            update_viterbi();
+        }
+
+        const size_t split = std::min(cursor_idx_, last_viterbi_.per_syllable_chars.size());
+        std::string left, right;
+        for (size_t i = 0; i < split; ++i) left += last_viterbi_.per_syllable_chars[i];
+        for (size_t i = split; i < last_viterbi_.per_syllable_chars.size(); ++i) right += last_viterbi_.per_syllable_chars[i];
+        if (charset_ == OutputCharset::Simplified) {
+            left = HanziConverter::to_simplified(left);
+            right = HanziConverter::to_simplified(right);
+        }
+        out_commit_text = left + text + right;
+        out_commit_caret_utf16 = utf16_length(left) + utf16_length(text);
+        reset();
         return true;
     }
 

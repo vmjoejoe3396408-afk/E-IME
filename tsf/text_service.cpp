@@ -368,15 +368,22 @@ EimeTextService::KeyInput EimeTextService::capture_key(WPARAM vk, LPARAM flags) 
     };
     bool ctrl_down  = (ctrl_state_known_ && ctrl_keys_ != 0) || down(VK_CONTROL) || down(VK_LCONTROL) || down(VK_RCONTROL);
     bool shift_down = (shift_state_known_ && shift_keys_ != 0) || down(VK_SHIFT) || down(VK_LSHIFT) || down(VK_RSHIFT);
+    bool alt_down   = down(VK_MENU) || down(VK_LMENU) || down(VK_RMENU);
     bool is_rctrl   = (ctrl_state_known_ && (ctrl_keys_ & 2u)) || down(VK_RCONTROL);
     bool is_rshift  = (shift_state_known_ && (shift_keys_ & 2u)) || down(VK_RSHIFT);
+    std::string paste_text;
+    if (ctrl_down && !shift_down && !alt_down && (vk == 'V' || vk == 'v') &&
+        state_machine_ && state_machine_->state() != EngineState::Idle) {
+        paste_text = read_clipboard_utf8();
+    }
     return {vk, flags,
         ctrl_down,
         shift_down,
-        down(VK_MENU) || down(VK_LMENU) || down(VK_RMENU),
+        alt_down,
         printable_key(vk, flags),
         is_rctrl,
-        is_rshift};
+        is_rshift,
+        std::move(paste_text)};
 }
 
 bool EimeTextService::would_eat_key(const KeyInput& input) const {
@@ -416,6 +423,10 @@ bool EimeTextService::would_eat_key(const KeyInput& input) const {
     }
 
     if (ctrl_down) {
+        if (state_machine_->state() != EngineState::Idle && !shift_down &&
+            (wParam == 'V' || wParam == 'v') && !input.paste_text.empty()) {
+            return true;
+        }
         if (state_machine_->mode() == InputMode::Chinese && shift_down && wParam == '1') return true;
         if (state_machine_->mode() == InputMode::Chinese &&
             (wParam == VK_OEM_COMMA || wParam == VK_OEM_PERIOD || wParam == VK_OEM_1 || wParam == VK_OEM_2 ||
@@ -496,6 +507,27 @@ std::string EimeTextService::printable_key(WPARAM vk, LPARAM lParam) {
     return result;
 }
 
+std::string EimeTextService::read_clipboard_utf8() {
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return {};
+    if (!OpenClipboard(nullptr)) return {};
+    std::string result;
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* wide = static_cast<const wchar_t*>(GlobalLock(data))) {
+            const size_t wlen = wcslen(wide);
+            if (wlen > 0) {
+                const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(wlen), nullptr, 0, nullptr, nullptr);
+                if (bytes > 0) {
+                    result.resize(static_cast<size_t>(bytes));
+                    WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(wlen), result.data(), bytes, nullptr, nullptr);
+                }
+            }
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    return result;
+}
+
 void EimeTextService::prepare_context(ITfContext* context) {
     if (edit_context_ == context) return;
     EIME_TRACE(trace_.write("Cancel", 0, activation_generation_, pending_edits_.size()));
@@ -516,10 +548,11 @@ void EimeTextService::prepare_context(ITfContext* context) {
     candidate_window_.hide();
 }
 
-HRESULT EimeTextService::queue_edit(ITfContext* context, const std::string& committed) {
+HRESULT EimeTextService::queue_edit(ITfContext* context, const std::string& committed, std::optional<size_t> commit_caret_offset) {
     EditSnapshot snapshot;
     EIME_TRACE(snapshot.trace_id = trace_.next_edit(); snapshot.trace_key = trace_.key_id());
     snapshot.committed = committed;
+    snapshot.commit_caret_offset = commit_caret_offset;
     snapshot.preview = state_machine_->get_display_line();
     snapshot.display_with_cursor = state_machine_->get_display_line_with_cursor();
     snapshot.caret_offset = state_machine_->cursor_utf16_offset();
@@ -649,6 +682,7 @@ STDMETHODIMP EimeTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
     }
 
     std::string committed;
+    std::optional<size_t> commit_caret_offset;
     bool handled = false;
     bool ctrl_down  = input.ctrl;
     bool shift_down = input.shift;
@@ -685,18 +719,22 @@ STDMETHODIMP EimeTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
             handled = state_machine_->process_literal(text, committed);
         }
     } else if (ctrl_down) {
-        char ch = '\0';
-        if (shift_down) {
-            if (wParam == '1') ch = '!';
-            else if (wParam == VK_OEM_1) ch = ':';
-            else if (wParam == VK_OEM_2) ch = '?';
-            else if (wParam == VK_OEM_COMMA) ch = ',';
-            else if (wParam == VK_OEM_PERIOD) ch = '.';
-            else ch = vk_to_daqian_char(wParam);
+        if (!shift_down && (wParam == 'V' || wParam == 'v') && !input.paste_text.empty()) {
+            handled = state_machine_->process_paste(input.paste_text, committed, commit_caret_offset);
         } else {
-            ch = vk_to_daqian_char(wParam);
+            char ch = '\0';
+            if (shift_down) {
+                if (wParam == '1') ch = '!';
+                else if (wParam == VK_OEM_1) ch = ':';
+                else if (wParam == VK_OEM_2) ch = '?';
+                else if (wParam == VK_OEM_COMMA) ch = ',';
+                else if (wParam == VK_OEM_PERIOD) ch = '.';
+                else ch = vk_to_daqian_char(wParam);
+            } else {
+                ch = vk_to_daqian_char(wParam);
+            }
+            handled = state_machine_->process_ctrl_punctuation(ch, committed);
         }
-        handled = state_machine_->process_ctrl_punctuation(ch, committed);
     } else if (auto text = input.text;
                !text.empty() && (is_keypad_text_key(wParam) || shift_down || state_machine_->mode() == InputMode::English ||
                    vk_to_daqian_char(wParam) == '\0' || (wParam == VK_SPACE && state_machine_->state() == EngineState::Idle))) {
@@ -742,7 +780,7 @@ STDMETHODIMP EimeTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
     EIME_TRACE(trace_.write("KeyResult", 0, activation_generation_, (handled ? 1u : 0u) | (static_cast<unsigned>(state_machine_->state()) << 8)));
     *pfEaten = handled ? TRUE : FALSE;
     if (handled) {
-        return queue_edit(pic, committed);
+        return queue_edit(pic, committed, commit_caret_offset);
     }
     return S_OK;
 }
@@ -873,7 +911,14 @@ void EimeTextService::execute_edit_session(TfEditCookie ec, ITfContext* context,
             ITfRange* comp_range = nullptr;
             if (SUCCEEDED(EIME_HOST_CALL("Composition.GetRange", composition_->GetRange(&comp_range))) && comp_range) {
                 EIME_HOST_CALL("Commit.SetText", comp_range->SetText(ec, 0, wcommit.c_str(), static_cast<LONG>(wcommit.size())));
-                comp_range->Collapse(ec, TF_ANCHOR_END);
+                if (snapshot.commit_caret_offset.has_value()) {
+                    comp_range->Collapse(ec, TF_ANCHOR_START);
+                    LONG shifted = 0;
+                    comp_range->ShiftEnd(ec, static_cast<LONG>(*snapshot.commit_caret_offset), &shifted, nullptr);
+                    comp_range->Collapse(ec, TF_ANCHOR_END);
+                } else {
+                    comp_range->Collapse(ec, TF_ANCHOR_END);
+                }
                 TF_SELECTION sel = {};
                 sel.range = comp_range;
                 sel.style.ase = TF_AE_NONE;
@@ -887,7 +932,14 @@ void EimeTextService::execute_edit_session(TfEditCookie ec, ITfContext* context,
             ULONG fetched = 0;
             if (SUCCEEDED(EIME_HOST_CALL("Selection.Get", context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched))) && fetched > 0 && sel.range) {
                 EIME_HOST_CALL("Commit.Insert", sel.range->SetText(ec, 0, wcommit.c_str(), static_cast<LONG>(wcommit.size())));
-                sel.range->Collapse(ec, TF_ANCHOR_END);
+                if (snapshot.commit_caret_offset.has_value()) {
+                    sel.range->Collapse(ec, TF_ANCHOR_START);
+                    LONG shifted = 0;
+                    sel.range->ShiftEnd(ec, static_cast<LONG>(*snapshot.commit_caret_offset), &shifted, nullptr);
+                    sel.range->Collapse(ec, TF_ANCHOR_END);
+                } else {
+                    sel.range->Collapse(ec, TF_ANCHOR_END);
+                }
                 EIME_HOST_CALL("Selection.Set", context->SetSelection(ec, 1, &sel));
                 sel.range->Release();
             }

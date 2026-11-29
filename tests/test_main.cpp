@@ -934,6 +934,9 @@ bool test_contextual_ranking(eime::ZhuyinTrie& trie, const eime::ViterbiDecoder&
         {"rup wu0 cp3g4ck6tj fm4y.3y.3", "今天很適合出去走走"},
         {"gj bj4z83u.3g6c.4cjo4vm03hji4y4", "輸入法有時候會選錯字"},
         {"c96g4vu0 2/32/3d04", "還是先等等看"},
+        {"5k4ek4vu;4aj4", "這個項目"},
+        {"284ej/ rm41l ", "大工具包"},
+        {"ul4ru42k65k4u;4yji4i ", "要記得這樣做喔"},
     };
     std::string out;
     for (const auto& [keys, expected] : cases) {
@@ -973,6 +976,78 @@ bool test_contextual_ranking(eime::ZhuyinTrie& trie, const eime::ViterbiDecoder&
     EIME_ASSERT(page.size() == 2 && page.front().text == "在", "固定順位須優先於語境評分");
     fixture_sm.process_key('1', out);
     EIME_ASSERT(fixture_sm.composition_text() == "在見", "手動選字仍須優先於語境修正");
+
+    // ISSUE-004 core decoder regression: breaking a 2-char intermediate word ("藥劑")
+    // into a stronger segmentation ("要"+"記得") must only pay 1.25 once, not 2.50,
+    // even when the 3-char phrase "要記得" is absent from the dictionary.
+    {
+        eime::ZhuyinTrie rewrite_trie;
+        auto add = [&](const char* word, const char* reading, uint32_t freq) {
+            rewrite_trie.insert(eime::ZhuyinParser::parse_multi_syllables(reading), word, freq);
+        };
+        add("要", "ㄧㄠˋ", 2250000);
+        add("藥", "ㄧㄠˋ", 1120000);
+        add("記", "ㄐㄧˋ", 900000);
+        add("劑", "ㄐㄧˋ", 900000);
+        add("德", "ㄉㄜˊ", 900000);
+        add("得", "ㄉㄜˊ", 900000);
+        add("藥劑", "ㄧㄠˋ ㄐㄧˋ", 312800);
+        add("記得", "ㄐㄧˋ ㄉㄜˊ", 900000);
+        rewrite_trie.finalize_probabilities();
+        eime::ViterbiDecoder rewrite_decoder(rewrite_trie);
+        eime::InputStateMachine rewrite_sm(rewrite_trie, rewrite_decoder);
+        for (char key : std::string_view("ul4ru4")) rewrite_sm.process_key(key, out);
+        EIME_ASSERT(rewrite_sm.composition_text() == "藥劑", "第 2 音節中間態應先組出藥劑");
+        for (char key : std::string_view("2k6")) rewrite_sm.process_key(key, out);
+        EIME_ASSERT(rewrite_sm.composition_text() == "要記得",
+            "第 3 音節不應因雙字疊加懲罰被鎖死在藥劑，實際為: " + rewrite_sm.composition_text());
+    }
+
+    // ISSUE-003 regression with single-char user learning boost on 句
+    {
+        eime::ZhuyinTrie boosted_trie;
+        EIME_ASSERT(eime::DictLoader::load_from_file("data/core_dict.txt", boosted_trie, false) ||
+                    eime::DictLoader::load_from_file("../data/core_dict.txt", boosted_trie, false),
+            "應可載入詞庫驗證個人學習回歸");
+        boosted_trie.apply_user_delta(eime::ZhuyinParser::parse_multi_syllables("ㄐㄩˋ"), "句", 5);
+        eime::ViterbiDecoder boosted_decoder(boosted_trie);
+        eime::InputStateMachine boosted_sm(boosted_trie, boosted_decoder);
+        for (char key : std::string_view("284ej/ rm41l ")) boosted_sm.process_key(key, out);
+        EIME_ASSERT(boosted_sm.composition_text() == "大工具包",
+            "單字『句』有個人學習加權時仍應組出『大工具包』，實際為: " + boosted_sm.composition_text());
+    }
+
+    // ISSUE-001 regression: pasting text while cursor is inside composed brackets
+    {
+        eime::InputStateMachine paste_sm(trie, decoder);
+        std::optional<size_t> caret;
+        EIME_ASSERT(paste_sm.process_literal("()", out), "應能輸入半形括號至組字區");
+        paste_sm.process_special_key(eime::SpecialKey::LeftArrow, out);
+        EIME_ASSERT(paste_sm.cursor_idx() == 1, "左鍵後游標應位於括號中間");
+        EIME_ASSERT(paste_sm.process_paste("貼上內容", out, caret), "組字中貼上單行文字應被處理");
+        EIME_ASSERT(out.empty() && !caret.has_value() && paste_sm.state() == eime::EngineState::Composing,
+            "短單行貼上應維持組字狀態");
+        EIME_ASSERT(paste_sm.composition_text() == "(貼上內容)" && paste_sm.cursor_idx() == 5,
+            "單行貼上須插入括號中間，實際為: " + paste_sm.composition_text());
+        paste_sm.process_special_key(eime::SpecialKey::Enter, out);
+        EIME_ASSERT(out == "(貼上內容)", "提交文字應為 (貼上內容)");
+
+        // Multi-line paste inside fullwidth brackets commits spliced text with caret before closing bracket
+        EIME_ASSERT(paste_sm.process_literal("（）", out), "應能輸入全形括號至組字區");
+        paste_sm.process_special_key(eime::SpecialKey::LeftArrow, out);
+        EIME_ASSERT(paste_sm.process_paste("第一行\n第二行", out, caret), "多行貼上應被處理");
+        EIME_ASSERT(out == "（第一行\n第二行）" && paste_sm.state() == eime::EngineState::Idle,
+            "多行貼上應在游標處拼接並提交，實際為: " + out);
+        EIME_ASSERT(caret.has_value() && *caret == 8, "多行貼上提交後游標應停在右括號前");
+
+        // Simplified mode keeps pasted text verbatim while converting composed Chinese
+        paste_sm.set_charset(eime::OutputCharset::Simplified);
+        for (char key : std::string_view("w96ru 2u04")) paste_sm.process_key(key, out);
+        paste_sm.process_special_key(eime::SpecialKey::LeftArrow, out);
+        EIME_ASSERT(paste_sm.process_paste("A\nB", out, caret), "簡體模式多行貼上應被處理");
+        EIME_ASSERT(out == "台积A\nB电" && caret.has_value() && *caret == 5,
+            "簡體模式應轉碼組字並原樣保留貼上文字，實際為: " + out);
+    }
     return true;
 }
 

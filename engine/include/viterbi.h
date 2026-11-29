@@ -49,21 +49,28 @@ public:
         struct Path {
             double score = 0.0;
             const std::vector<TransitionRule>* context = nullptr;
+            size_t modified_prev_id = 0;
             SegmentedWord word;
             size_t previous_path = 0;
         };
-        // Prefixes with the same outgoing rules are interchangeable for the
-        // rest of the sentence. Keep only the best path in each such group.
+        // Prefixes with the same outgoing rules and straddling previous-word
+        // rewrite state are interchangeable for the rest of the sentence.
         std::vector<std::vector<Path>> paths(count + 1);
         paths.front().emplace_back();
 
+        std::vector<size_t> previous_word_id(count, 0);
         std::vector<std::string> previous_chars(count);
+        size_t next_prev_id = 0;
         for (const auto& word : previous_words) {
             if (word.is_pinned || word.length < 2 || word.start_syllable_idx >= count ||
                 word.length > count - word.start_syllable_idx) continue;
             auto chars = split_utf8_chars(word.text);
             if (chars.size() == word.length) {
-                std::move(chars.begin(), chars.end(), previous_chars.begin() + word.start_syllable_idx);
+                ++next_prev_id;
+                for (size_t i = 0; i < word.length; ++i) {
+                    previous_word_id[word.start_syllable_idx + i] = next_prev_id;
+                    previous_chars[word.start_syllable_idx + i] = std::move(chars[i]);
+                }
             }
         }
 
@@ -78,60 +85,93 @@ public:
         for (size_t start = 0; start < count; ++start) {
             if (paths[start].empty()) continue;
 
-            auto extend = [&](const std::string& text, size_t length, double word_score, double edge_score, bool pinned) {
-                const auto& prefixes = paths[start];
-                size_t best_prefix = 0;
-                double best_score = -std::numeric_limits<double>::infinity();
-                for (size_t i = 0; i < prefixes.size(); ++i) {
-                    double score = prefixes[i].score + edge_score + score_transition(prefixes[i].context, text);
-                    if (score > best_score) {
-                        best_prefix = i;
-                        best_score = score;
-                    }
-                }
+            auto extend = [&](const std::string& text, size_t length, double word_score, double base_edge_score,
+                              bool pinned, const std::vector<size_t>& edge_mod_ids) {
+                const size_t end = start + length;
+                const size_t straddle_end = (end < count && previous_word_id[end - 1] != 0 &&
+                    previous_word_id[end - 1] == previous_word_id[end]) ? previous_word_id[end - 1] : 0;
+                const bool edge_mods_straddle = straddle_end != 0 &&
+                    std::find(edge_mod_ids.begin(), edge_mod_ids.end(), straddle_end) != edge_mod_ids.end();
 
-                auto& endings = paths[start + length];
+                const auto& prefixes = paths[start];
+                auto& endings = paths[end];
                 const auto rule = rules.find(text);
                 const auto* context = rule == rules.end() ? nullptr : &rule->second;
-                auto ending = std::find_if(endings.begin(), endings.end(), [context](const Path& path) {
-                    return path.context == context;
-                });
-                if (ending == endings.end()) {
-                    endings.push_back({best_score, context, {text, start, length, word_score, pinned}, best_prefix});
-                } else if (best_score > ending->score) {
-                    *ending = {best_score, context, {text, start, length, word_score, pinned}, best_prefix};
+
+                // Evaluate per outgoing modified_prev_id state (at most 2: 0 or straddle_end).
+                for (size_t state_idx = 0; state_idx < (straddle_end != 0 ? 2u : 1u); ++state_idx) {
+                    const size_t target_mod = state_idx == 0 ? 0 : straddle_end;
+                    size_t best_prefix = 0;
+                    double best_score = -std::numeric_limits<double>::infinity();
+                    bool found_prefix = false;
+                    for (size_t i = 0; i < prefixes.size(); ++i) {
+                        const size_t pref_mod = prefixes[i].modified_prev_id;
+                        const size_t next_mod = (straddle_end != 0 && (pref_mod == straddle_end || edge_mods_straddle))
+                            ? straddle_end : 0;
+                        if (next_mod != target_mod) continue;
+
+                        const bool already_paid = pref_mod != 0 &&
+                            std::find(edge_mod_ids.begin(), edge_mod_ids.end(), pref_mod) != edge_mod_ids.end();
+                        const size_t new_breaks = edge_mod_ids.size() - (already_paid ? 1u : 0u);
+                        const double rewrite_cost = 1.25 * static_cast<double>(new_breaks);
+                        const double score = prefixes[i].score + base_edge_score - rewrite_cost +
+                            score_transition(prefixes[i].context, text);
+                        if (!found_prefix || score > best_score) {
+                            found_prefix = true;
+                            best_prefix = i;
+                            best_score = score;
+                        }
+                    }
+                    if (!found_prefix) continue;
+
+                    auto ending = std::find_if(endings.begin(), endings.end(), [context, target_mod](const Path& path) {
+                        return path.context == context && path.modified_prev_id == target_mod;
+                    });
+                    if (ending == endings.end()) {
+                        endings.push_back({best_score, context, target_mod, {text, start, length, word_score, pinned}, best_prefix});
+                    } else if (best_score > ending->score) {
+                        *ending = {best_score, context, target_mod, {text, start, length, word_score, pinned}, best_prefix};
+                    }
                 }
             };
 
+            static const std::vector<size_t> kNoMods;
             if (const auto* pin = pin_starts[start]) {
-                extend(pin->text, pin->length, 0.0, 50.0, true);
+                extend(pin->text, pin->length, 0.0, 50.0, true, kNoMods);
                 continue;
             }
             next_pin = std::max(next_pin, start + 1);
             while (next_pin < count && !pin_starts[next_pin]) ++next_pin;
 
             bool matched = false;
+            std::vector<size_t> edge_mod_ids;
             for (const auto& word : trie_.lookup_prefixes(syllables, start)) {
                 const size_t end = start + word.syllable_length;
                 if (end > next_pin) continue;
                 matched = true;
 
-                double rewrite_cost = 0.0;
-                if (std::any_of(previous_chars.begin() + start, previous_chars.begin() + end,
-                    [](const std::string& ch) { return !ch.empty(); })) {
+                // Charge 1.25 at most once per previous multi-syllable word whose
+                // characters are actually changed, never per overwritten character
+                // and never when a word boundary shifts without altering characters.
+                edge_mod_ids.clear();
+                if (std::any_of(previous_word_id.begin() + start, previous_word_id.begin() + end,
+                    [](size_t pid) { return pid != 0; })) {
                     const auto chars = split_utf8_chars(word.text);
                     for (size_t i = start; i < end; ++i) {
-                        if (!previous_chars[i].empty() &&
+                        const size_t pid = previous_word_id[i];
+                        if (pid != 0 &&
                             (chars.size() != word.syllable_length || previous_chars[i] != chars[i - start])) {
-                            rewrite_cost += 1.25;
+                            if (edge_mod_ids.empty() || edge_mod_ids.back() != pid) {
+                                edge_mod_ids.push_back(pid);
+                            }
                         }
                     }
                 }
                 const double length_bonus = 2.2 * static_cast<double>(word.syllable_length - 1);
-                extend(word.text, word.syllable_length, word.log_prob, word.log_prob + length_bonus - rewrite_cost, false);
+                extend(word.text, word.syllable_length, word.log_prob, word.log_prob + length_bonus, false, edge_mod_ids);
             }
 
-            if (!matched) extend(syllables[start].to_string(), 1, -25.0, -25.0, false);
+            if (!matched) extend(syllables[start].to_string(), 1, -25.0, -25.0, false, kNoMods);
         }
 
         if (paths.back().empty()) return {};
@@ -201,8 +241,10 @@ private:
 
     static const std::unordered_map<std::string_view, std::vector<TransitionRule>>& transition_rules() {
         static const std::unordered_map<std::string_view, std::vector<TransitionRule>> rules = {
-            {"這樣", {{4.5, {"的"}}, {-6.0, {"得"}}}},
-            {"那樣", {{4.5, {"的"}}, {-6.0, {"得"}}}},
+            {"這", {{-4.0, {"各項", "各項目"}}}},
+            {"那", {{-4.0, {"各項", "各項目"}}}},
+            {"這樣", {{4.5, {"的"}}, {2.5, {"做"}}, {-6.0, {"得"}}}},
+            {"那樣", {{4.5, {"的"}}, {2.5, {"做"}}, {-6.0, {"得"}}}},
             {"我", {{4.5, {"的"}}}},
             {"你", {{4.5, {"的"}}}},
             {"他", {{4.5, {"的"}}}},

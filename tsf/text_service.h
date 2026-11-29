@@ -28,6 +28,7 @@ struct EditSnapshot {
     std::uint64_t trace_id = 0, trace_key = 0;
 #endif
     std::string committed;
+    std::optional<size_t> commit_caret_offset;
     std::string preview;
     std::string display_with_cursor;
     size_t caret_offset = 0;
@@ -126,6 +127,7 @@ private:
         std::string text;
         bool rctrl = false;
         bool rshift = false;
+        std::string paste_text;
     };
     std::optional<KeyInput> tested_key_;
     unsigned ctrl_keys_ = 0;
@@ -136,9 +138,10 @@ private:
     void initialize_engine_resources();
     void end_composition(TfEditCookie ec);
     void prepare_context(ITfContext* context);
-    HRESULT queue_edit(ITfContext* context, const std::string& committed);
+    HRESULT queue_edit(ITfContext* context, const std::string& committed, std::optional<size_t> commit_caret_offset = std::nullopt);
     void execute_edit_session(TfEditCookie ec, ITfContext* context, const EditSnapshot& snapshot);
     static std::string printable_key(WPARAM vk, LPARAM lParam);
+    static std::string read_clipboard_utf8();
     void observe_ctrl_key(WPARAM vk, LPARAM flags, bool down);
     void observe_shift_key(WPARAM vk, LPARAM flags, bool down);
     KeyInput capture_key(WPARAM vk, LPARAM flags) const;
