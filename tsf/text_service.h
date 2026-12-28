@@ -16,6 +16,7 @@
 #include "../ui/candidate_window.h"
 #include "display_attribute.h"
 #include "diagnostics.h"
+#include "external_bridge.h"
 #include "../sync/include/user_preferences_store.h"
 
 namespace eime {
@@ -35,6 +36,7 @@ struct EditSnapshot {
     size_t target_offset = 0;
     bool candidates_open = false;
     std::vector<WordCandidate> candidates;
+    std::vector<std::string> column_headers;
     size_t selected = 0;
     size_t page = 0;
     size_t pages = 0;
@@ -95,6 +97,7 @@ private:
     TfGuidAtom atom_target_ = 0;
 
     ZhuyinTrie trie_;
+    BigramLM bigram_lm_;
     std::unique_ptr<ViterbiDecoder> decoder_;
     std::unique_ptr<SyncJournal> journal_;
     std::unique_ptr<InputStateMachine> state_machine_;
@@ -148,6 +151,14 @@ private:
     bool would_eat_key(const KeyInput& input) const;
     void update_ui(const POINT& caret_pt, const EditSnapshot& snapshot);
     POINT get_fallback_caret_position() const;
+
+    // 通用外部輸入裝置組字橋接 (External Composition Bridge v1)
+    HWND external_bridge_hwnd_ = nullptr;
+    bool has_focus_ = false;
+    void create_external_bridge_window();
+    void destroy_external_bridge_window();
+    LRESULT handle_external_bridge(const COPYDATASTRUCT* cds);
+    static LRESULT CALLBACK external_bridge_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 };
 
 } // namespace eime

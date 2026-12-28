@@ -184,6 +184,32 @@ public:
         return s;
     }
 
+    // 解析尚未按聲調的殘留注音字串（保留 Tone::None，供外部鍵盤即時組字預覽）
+    static Syllable parse_pending_zhuyin(std::string_view str) {
+        Syllable s;
+        size_t i = 0;
+        while (i < str.size()) {
+            size_t char_len = 1;
+            unsigned char lead = static_cast<unsigned char>(str[i]);
+            if ((lead & 0xF0) == 0xF0) char_len = 4;
+            else if ((lead & 0xE0) == 0xE0) char_len = 3;
+            else if ((lead & 0xC0) == 0xC0) char_len = 2;
+            if (i + char_len > str.size()) break;
+
+            std::string sym(str.substr(i, char_len));
+            i += char_len;
+
+            if (is_consonant(sym)) s.consonant = sym;
+            else if (is_medial(sym)) s.medial = sym;
+            else if (is_rhyme(sym)) s.rhyme = sym;
+            else if (sym == "ˊ") s.tone = Tone::Tone2;
+            else if (sym == "ˇ") s.tone = Tone::Tone3;
+            else if (sym == "ˋ") s.tone = Tone::Tone4;
+            else if (sym == "˙") s.tone = Tone::Tone5;
+        }
+        return s;
+    }
+
     // 解析以空白分隔的多音節注音字串 (如 "ㄊㄞˊ ㄐㄧ ㄉㄧㄢˋ")
     static std::vector<Syllable> parse_multi_syllables(std::string_view zhuyin_seq) {
         std::vector<Syllable> res;

@@ -26,9 +26,12 @@ $dataRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\data')).Path
 $sourceDictionary = Join-Path $dataRoot 'core_dict.txt'
 if ((Get-Item -LiteralPath $sourceDictionary).Length -eq 0) { throw 'Core dictionary is empty.' }
 $dictionaryHash = (Get-FileHash -LiteralPath $sourceDictionary -Algorithm SHA256).Hash.ToLowerInvariant()
-# Keep the DLL and its core dictionary local, including before cloud drives mount.
-# Include dictionary identity so data updates also create a new immutable bundle.
-$bundle = $hash + '-' + $dictionaryHash.Substring(0, 16)
+$sourceBigram = Join-Path $dataRoot 'bigram.txt'
+$hasBigram = (Test-Path -LiteralPath $sourceBigram -PathType Leaf) -and ((Get-Item -LiteralPath $sourceBigram).Length -gt 0)
+$bigramHash = if ($hasBigram) { (Get-FileHash -LiteralPath $sourceBigram -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }
+# Keep the DLL and its language model data local, including before cloud drives mount.
+# Include dictionary + bigram identity so data updates also create a new immutable bundle.
+$bundle = $hash + '-' + $dictionaryHash.Substring(0, 16) + $(if ($hasBigram) { '-' + $bigramHash.Substring(0, 8) } else { '' })
 $versionDir = Join-Path $env:LOCALAPPDATA "E-IME\versions\$bundle"
 $installedDll = Join-Path $versionDir 'eime_tip.dll'
 New-Item -ItemType Directory -Path $versionDir -Force | Out-Null
@@ -50,6 +53,15 @@ if (-not (Test-Path -LiteralPath $installedDictionary)) {
 }
 if ((Get-FileHash -LiteralPath $installedDictionary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $dictionaryHash) {
     throw 'Installed dictionary hash mismatch; refusing to register this bundle.'
+}
+if ($hasBigram) {
+    $installedBigram = Join-Path $installedData 'bigram.txt'
+    if (-not (Test-Path -LiteralPath $installedBigram)) {
+        Copy-Item -LiteralPath $sourceBigram -Destination $installedBigram
+    }
+    if ((Get-FileHash -LiteralPath $installedBigram -Algorithm SHA256).Hash.ToLowerInvariant() -ne $bigramHash) {
+        throw 'Installed bigram LM hash mismatch; refusing to register this bundle.'
+    }
 }
 $rootFile = Join-Path $versionDir 'data-root.txt'
 if (Test-Path -LiteralPath $rootFile) {

@@ -25,14 +25,15 @@ public:
     bool create(HINSTANCE hInstance = nullptr);
     void destroy();
 
-    // 更新顯示內容：組字預覽行 + 當前頁面候選字 + 頁碼資訊 + 繁簡狀態
+    // 更新顯示內容：組字預覽行 + 當前頁面候選字 + 頁碼資訊 + 繁簡狀態 + 可選欄位注音標題
     void update_content(
         const std::string& composition_line,
         const std::vector<WordCandidate>& page_candidates,
         size_t selected_index,
         size_t current_page,
         size_t total_pages,
-        bool is_simplified = false
+        bool is_simplified = false,
+        const std::vector<std::string>& column_headers = {}
     );
 
     // 移動至游標座標下方 (含螢幕邊界防溢出自動翻轉保護)
@@ -59,9 +60,11 @@ private:
     HFONT font_cand_ = nullptr;
     HFONT font_num_ = nullptr;
     HFONT font_toast_ = nullptr;
+    HFONT font_hdr_ = nullptr;
 
     std::wstring comp_text_;
     std::vector<std::wstring> cand_texts_;
+    std::vector<std::wstring> col_headers_;
     size_t selected_idx_ = 0;
     size_t current_page_ = 0;
     size_t total_pages_ = 0;

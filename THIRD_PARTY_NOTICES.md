@@ -35,3 +35,10 @@ E-IME 本專案程式碼採用 [MIT License](LICENSE)。以下資料保留各自
 - 授權：[MIT](https://github.com/microsoft/tracelogging/blob/daaff5ffd5e3613f2c1a91f323350e98e93e80b3/LICENSE)，Copyright (c) Microsoft Corporation。
 - 診斷配置會下載未修改的標頭及完整授權至該建置目錄的 `_deps/microsoft-tracelogging/`，並驗證兩者雜湊。一般開發與產品配置不下載、不編譯此依賴。
 - 本專案自行實作的診斷接線由 AI 生成；上述第三方標頭為 Microsoft 程式碼。若另行分發診斷二進位，須隨附快取中的完整 MIT 授權。現行 Runtime 產物不含此依賴。
+
+## AWeirdDev Taiwan Traditional Chinese Corpora（統計 Bigram 語言模型）
+
+- 來源資料集（Hugging Face）：`AWeirdDev/zh-tw-articles-6k`、`AWeirdDev/zh-tw-pts-articles-sm`、`AWeirdDev/zh-tw-essays`、`AWeirdDev/zh-tw-recipes-sm`。
+- 授權：**MIT License**。
+- 本專案衍生檔案：[data/bigram.txt](data/bigram.txt)，以 MIT 授權分發。僅保存斷詞統計後之高信號雙詞條件機率（不保存任何原文段落）。
+- 重建命令：`python tools/build_bigram_lm.py`（Python 3.10+，需 `pandas`/`pyarrow`/`requests` 及網路）。

@@ -74,6 +74,7 @@ EimeTextService::EimeTextService()
 }
 
 EimeTextService::~EimeTextService() {
+    destroy_external_bridge_window();
     if (edit_context_) edit_context_->Release();
     candidate_window_.destroy();
     mode_toast_.destroy();
@@ -115,6 +116,11 @@ void EimeTextService::initialize_engine_resources() {
         } else {
             EIME_TRACE(trace_.write("Dictionary", 0, 0, 0, HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)));
         }
+        auto bigram_path = base_dir / "data" / "bigram.txt";
+        if (!std::filesystem::exists(bigram_path, data_error)) bigram_path = data_dir / "bigram.txt";
+        if (std::filesystem::exists(bigram_path, data_error)) {
+            bigram_lm_.load_from_file(bigram_path, false);
+        }
         if (std::filesystem::exists(data_dir / "custom_words.txt", data_error)) {
             DictLoader::load_from_file(data_dir / "custom_words.txt", trie_, false);
         }
@@ -122,7 +128,7 @@ void EimeTextService::initialize_engine_resources() {
         journal_ = std::make_unique<SyncJournal>(data_dir / "sync");
         journal_->sync_all_devices(trie_);
 
-        decoder_ = std::make_unique<ViterbiDecoder>(trie_);
+        decoder_ = std::make_unique<ViterbiDecoder>(trie_, ViterbiConfig{}, bigram_lm_.empty() ? nullptr : &bigram_lm_);
         state_machine_ = std::make_unique<InputStateMachine>(trie_, *decoder_, journal_.get());
     } catch (...) {
         EIME_TRACE(trace_.write("Initialization", 0, 0, 0, E_FAIL));
@@ -254,10 +260,14 @@ STDMETHODIMP EimeTextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
         cat_mgr->Release();
     }
 
+    has_focus_ = true;
+    create_external_bridge_window();
     return S_OK;
 }
 
 STDMETHODIMP EimeTextService::Deactivate() {
+    has_focus_ = false;
+    destroy_external_bridge_window();
     tested_key_.reset();
     ctrl_keys_ = 0;
     ctrl_state_known_ = false;
@@ -291,6 +301,7 @@ STDMETHODIMP EimeTextService::Deactivate() {
 }
 
 STDMETHODIMP EimeTextService::OnSetFocus(BOOL fForeground) {
+    has_focus_ = (fForeground != FALSE);
     if (!fForeground) {
         tested_key_.reset();
         ctrl_keys_ = 0;
@@ -559,6 +570,7 @@ HRESULT EimeTextService::queue_edit(ITfContext* context, const std::string& comm
     snapshot.target_offset = state_machine_->utf16_offset_for_slot(state_machine_->candidate_target_idx());
     snapshot.candidates_open = state_machine_->state() == EngineState::CandidateOpen;
     snapshot.candidates = state_machine_->current_page_candidates();
+    snapshot.column_headers = state_machine_->current_page_column_headers();
     snapshot.selected = state_machine_->selected_in_page();
     snapshot.page = state_machine_->candidate_page();
     snapshot.pages = state_machine_->total_candidate_pages();
@@ -736,7 +748,8 @@ STDMETHODIMP EimeTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
             handled = state_machine_->process_ctrl_punctuation(ch, committed);
         }
     } else if (auto text = input.text;
-               !text.empty() && (is_keypad_text_key(wParam) || shift_down || state_machine_->mode() == InputMode::English ||
+               !text.empty() && !(state_machine_->state() == EngineState::CandidateOpen && !is_keypad_text_key(wParam) && wParam >= '1' && wParam <= '9') &&
+               (is_keypad_text_key(wParam) || shift_down || state_machine_->mode() == InputMode::English ||
                    vk_to_daqian_char(wParam) == '\0' || (wParam == VK_SPACE && state_machine_->state() == EngineState::Idle))) {
         if ((state_machine_->mode() == InputMode::English || wParam == VK_SPACE) && state_machine_->state() == EngineState::Idle) {
             // This literal follows an outstanding commit. Queue it behind that commit.
@@ -1094,9 +1107,166 @@ void EimeTextService::update_ui(const POINT& caret_pt, const EditSnapshot& snaps
         snapshot.selected,
         snapshot.page,
         snapshot.pages,
-        snapshot.simplified
+        snapshot.simplified,
+        snapshot.column_headers
     );
     candidate_window_.show_at(caret_pt.x, caret_pt.y);
+}
+
+void EimeTextService::create_external_bridge_window() {
+    if (external_bridge_hwnd_) return;
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = &EimeTextService::external_bridge_wnd_proc;
+    wc.hInstance = g_hInst;
+    wc.lpszClassName = EXT_BRIDGE_WND_CLASS;
+    RegisterClassExW(&wc);
+
+    external_bridge_hwnd_ = CreateWindowExW(
+        0, EXT_BRIDGE_WND_CLASS, L"", 0,
+        0, 0, 0, 0, HWND_MESSAGE, nullptr, g_hInst, this);
+    if (external_bridge_hwnd_) {
+        ChangeWindowMessageFilterEx(external_bridge_hwnd_, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+    }
+}
+
+void EimeTextService::destroy_external_bridge_window() {
+    if (external_bridge_hwnd_) {
+        SetWindowLongPtrW(external_bridge_hwnd_, GWLP_USERDATA, 0);
+        DestroyWindow(external_bridge_hwnd_);
+        external_bridge_hwnd_ = nullptr;
+    }
+}
+
+LRESULT CALLBACK EimeTextService::external_bridge_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (msg == WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    if (msg == WM_COPYDATA) {
+        auto* self = reinterpret_cast<EimeTextService*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self) {
+            return self->handle_external_bridge(reinterpret_cast<const COPYDATASTRUCT*>(lParam));
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT EimeTextService::handle_external_bridge(const COPYDATASTRUCT* cds) {
+    if (!thread_mgr_ || !state_machine_ || personal_ui_active_) return 0;
+
+    ExternalBridgeMessage msg;
+    if (!parse_external_bridge_packet(cds, msg)) return 0;
+
+    ITfContext* ctx = nullptr;
+    ITfDocumentMgr* doc_mgr = nullptr;
+    if (SUCCEEDED(thread_mgr_->GetFocus(&doc_mgr)) && doc_mgr) {
+        doc_mgr->GetTop(&ctx);
+        doc_mgr->Release();
+    }
+    if (!ctx && edit_context_ && has_focus_) {
+        ctx = edit_context_;
+        ctx->AddRef();
+    }
+    if (!ctx) return 0;
+
+    auto ctx_hold = std::unique_ptr<ITfContext, void(*)(ITfContext*)>(
+        ctx, [](ITfContext* v) { if (v) v->Release(); });
+
+    if (msg.action == ExternalBridgeAction::Ping) {
+        return 1;
+    }
+
+    if (msg.action == ExternalBridgeAction::QueryState) {
+        switch (state_machine_->state()) {
+            case EngineState::CandidateOpen: return 3;
+            case EngineState::Composing:     return 2;
+            case EngineState::Idle:
+            default:                         return 1;
+        }
+    }
+
+    if (msg.action == ExternalBridgeAction::Seal) {
+        state_machine_->seal_external_span();
+        return 1;
+    }
+
+    if (msg.action == ExternalBridgeAction::InsertLiteral) {
+        if (state_machine_->state() == EngineState::Idle) {
+            reload_user_preferences();
+        }
+        prepare_context(ctx);
+        if (!state_machine_->insert_external_literal(msg.str1)) {
+            return 0;
+        }
+        const bool want_comp = !state_machine_->get_display_line().empty();
+        HRESULT hr = queue_edit(ctx, "");
+        if (FAILED(hr)) return 0;
+        if (want_comp && !composition_ && !edit_requested_) {
+            state_machine_->reset();
+            return 0;
+        }
+        return 1;
+    }
+
+    if (msg.action == ExternalBridgeAction::SetZhuyin) {
+        if (state_machine_->state() == EngineState::Idle) {
+            reload_user_preferences();
+        }
+        prepare_context(ctx);
+        state_machine_->set_external_zhuyin(msg.str1, msg.str2);
+        const bool want_comp = !state_machine_->get_display_line().empty();
+        HRESULT hr = queue_edit(ctx, "");
+        if (FAILED(hr)) return 0;
+        if (want_comp && !composition_ && !edit_requested_) {
+            state_machine_->reset();
+            return 0;
+        }
+        return 1;
+    }
+
+    if (msg.action == ExternalBridgeAction::SetText) {
+        prepare_context(ctx);
+        state_machine_->set_external_text(msg.str1);
+        const bool want_comp = !state_machine_->get_display_line().empty();
+        HRESULT hr = queue_edit(ctx, "");
+        if (FAILED(hr)) return 0;
+        if (want_comp && !composition_ && !edit_requested_) {
+            state_machine_->reset();
+            return 0;
+        }
+        return 1;
+    }
+
+    if (msg.action == ExternalBridgeAction::Commit) {
+        prepare_context(ctx);
+        std::string committed;
+        if (!state_machine_->commit_external(committed, msg.str1)) {
+            return 0;
+        }
+        if (committed.empty() && !composition_) {
+            return 0;
+        }
+        HRESULT hr = queue_edit(ctx, committed);
+        return SUCCEEDED(hr) ? 1 : 0;
+    }
+
+    if (msg.action == ExternalBridgeAction::Cancel) {
+        prepare_context(ctx);
+        if (!state_machine_->cancel_external() && !composition_) {
+            return 1;
+        }
+        HRESULT hr = queue_edit(ctx, "");
+        return SUCCEEDED(hr) ? 1 : 0;
+    }
+
+    return 0;
 }
 
 } // namespace eime

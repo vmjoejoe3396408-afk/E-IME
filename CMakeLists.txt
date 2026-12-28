@@ -106,7 +106,7 @@ if (WIN32)
     if (NOT EIME_ENABLE_DIAGNOSTICS)
     # Runtime is an explicit allowlist; never copy a build/source directory.
     install(TARGETS eime_tsf RUNTIME DESTINATION . COMPONENT Runtime)
-    install(FILES data/core_dict.txt DESTINATION data COMPONENT Runtime)
+    install(FILES data/core_dict.txt data/bigram.txt DESTINATION data COMPONENT Runtime)
     install(FILES scripts/install.ps1 scripts/disable.ps1 scripts/uninstall.ps1
         DESTINATION scripts COMPONENT Runtime)
     install(FILES "安裝或重新註冊 E-IME.cmd" LICENSE THIRD_PARTY_NOTICES.md
@@ -169,6 +169,7 @@ if (BUILD_TESTING)
             "-DTEST_NAME=${name}"
             "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test-runtime"
             "-DDICT=${CMAKE_CURRENT_SOURCE_DIR}/data/core_dict.txt"
+            "-DBIGRAM=${CMAKE_CURRENT_SOURCE_DIR}/data/bigram.txt"
             "-DCORPUS=${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/regression_sentences.tsv"
             "-DNEEDS_DLL_ARG=${needs_dll_arg}"
             ${dll_option}

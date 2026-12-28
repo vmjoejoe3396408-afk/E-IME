@@ -1,12 +1,14 @@
 #pragma once
 
 #include "trie.h"
+#include "bigram_lm.h"
 #include <vector>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <limits>
 #include <algorithm>
+#include <cmath>
 
 namespace eime {
 
@@ -34,14 +36,23 @@ struct ViterbiResult {
 };
 
 struct ViterbiConfig {
-    double length_bonus = 2.2;
+    double length_bonus = 1.5;
     double rewrite_cost = 1.25;
+    double bigram_lambda = 0.65; // 統計 Bigram 內插權重（經 UD_Chinese-GSD dev 1,240 句最佳化）
+    size_t beam_width = 24;      // 啟用 Bigram 時每個音節位置保留的最高分狀態數
 };
 
 class ViterbiDecoder {
 public:
-    explicit ViterbiDecoder(const ZhuyinTrie& trie, ViterbiConfig config = {})
-        : trie_(trie), config_(config) {}
+    explicit ViterbiDecoder(
+        const ZhuyinTrie& trie,
+        ViterbiConfig config = {},
+        const BigramLM* bigram_lm = nullptr
+    ) : trie_(trie), config_(config), bigram_lm_(bigram_lm) {}
+
+    void set_bigram_lm(const BigramLM* bigram_lm) { bigram_lm_ = bigram_lm; }
+    const BigramLM* bigram_lm() const { return bigram_lm_; }
+    const ViterbiConfig& config() const { return config_; }
 
     ViterbiResult decode(
         const std::vector<Syllable>& syllables,
@@ -52,17 +63,24 @@ public:
 
         const size_t count = syllables.size();
         const auto& rules = transition_rules();
+        const bool use_bigram = (bigram_lm_ != nullptr && !bigram_lm_->empty() &&
+            config_.bigram_lambda > 0.0 && config_.bigram_lambda < 1.0);
+        const double log_lambda = use_bigram ? std::log(config_.bigram_lambda) : 0.0;
+        const double log_one_minus_lambda = use_bigram ? std::log(1.0 - config_.bigram_lambda) : 0.0;
+
         struct Path {
             double score = 0.0;
             const std::vector<TransitionRule>* context = nullptr;
+            uint32_t bigram_id = 0;
             size_t modified_prev_id = 0;
             SegmentedWord word;
             size_t previous_path = 0;
         };
-        // Prefixes with the same outgoing rules and straddling previous-word
-        // rewrite state are interchangeable for the rest of the sentence.
         std::vector<std::vector<Path>> paths(count + 1);
-        paths.front().emplace_back();
+        Path init_path;
+        // 單音節孤立字維持詞庫原生字頻，雙音節以上整句才啟用句首 <s> 轉移。
+        init_path.bigram_id = (use_bigram && count >= 2) ? bigram_lm_->bos_id() : 0;
+        paths.front().push_back(std::move(init_path));
 
         std::vector<size_t> previous_word_id(count, 0);
         std::vector<std::string> previous_chars(count);
@@ -91,7 +109,17 @@ public:
         for (size_t start = 0; start < count; ++start) {
             if (paths[start].empty()) continue;
 
-            auto extend = [&](const std::string& text, size_t length, double word_score, double base_edge_score,
+            // 啟用 Bigram 時依 beam_width 剪枝，確保長句解碼維持亞毫秒延遲
+            if (use_bigram && config_.beam_width > 0 && paths[start].size() > config_.beam_width) {
+                std::nth_element(
+                    paths[start].begin(),
+                    paths[start].begin() + static_cast<std::ptrdiff_t>(config_.beam_width),
+                    paths[start].end(),
+                    [](const Path& a, const Path& b) { return a.score > b.score; });
+                paths[start].resize(config_.beam_width);
+            }
+
+            auto extend = [&](const std::string& text, size_t length, double word_score, double extra_bonus,
                               bool pinned, const std::vector<size_t>& edge_mod_ids) {
                 const size_t end = start + length;
                 const size_t straddle_end = (end < count && previous_word_id[end - 1] != 0 &&
@@ -103,6 +131,9 @@ public:
                 auto& endings = paths[end];
                 const auto rule = rules.find(text);
                 const auto* context = rule == rules.end() ? nullptr : &rule->second;
+                const uint32_t curr_lm_id = use_bigram ? bigram_lm_->word_id(text) : 0;
+                const uint32_t next_lm_id = (use_bigram && curr_lm_id != 0 && bigram_lm_->has_outgoing(curr_lm_id))
+                    ? curr_lm_id : 0;
 
                 // Evaluate per outgoing modified_prev_id state (at most 2: 0 or straddle_end).
                 for (size_t state_idx = 0; state_idx < (straddle_end != 0 ? 2u : 1u); ++state_idx) {
@@ -120,7 +151,21 @@ public:
                             std::find(edge_mod_ids.begin(), edge_mod_ids.end(), pref_mod) != edge_mod_ids.end();
                         const size_t new_breaks = edge_mod_ids.size() - (already_paid ? 1u : 0u);
                         const double rewrite_cost = config_.rewrite_cost * static_cast<double>(new_breaks);
-                        const double score = prefixes[i].score + base_edge_score - rewrite_cost +
+
+                        double emit_score = word_score;
+                        if (use_bigram && !pinned) {
+                            const float p_bi = (prefixes[i].bigram_id != 0 && curr_lm_id != 0)
+                                ? bigram_lm_->lookup_prob(prefixes[i].bigram_id, curr_lm_id) : 0.0f;
+                            if (p_bi > 0.0f) {
+                                emit_score = log_add_exp(
+                                    word_score + log_one_minus_lambda,
+                                    std::log(static_cast<double>(p_bi)) + log_lambda);
+                            } else {
+                                emit_score = word_score + log_one_minus_lambda;
+                            }
+                        }
+
+                        const double score = prefixes[i].score + emit_score + extra_bonus - rewrite_cost +
                             score_transition(prefixes[i].context, text);
                         if (!found_prefix || score > best_score) {
                             found_prefix = true;
@@ -130,13 +175,18 @@ public:
                     }
                     if (!found_prefix) continue;
 
-                    auto ending = std::find_if(endings.begin(), endings.end(), [context, target_mod](const Path& path) {
-                        return path.context == context && path.modified_prev_id == target_mod;
-                    });
+                    auto ending = std::find_if(endings.begin(), endings.end(),
+                        [context, next_lm_id, target_mod](const Path& path) {
+                            return path.context == context &&
+                                   path.bigram_id == next_lm_id &&
+                                   path.modified_prev_id == target_mod;
+                        });
                     if (ending == endings.end()) {
-                        endings.push_back({best_score, context, target_mod, {text, start, length, word_score, pinned}, best_prefix});
+                        endings.push_back({best_score, context, next_lm_id, target_mod,
+                            {text, start, length, word_score, pinned}, best_prefix});
                     } else if (best_score > ending->score) {
-                        *ending = {best_score, context, target_mod, {text, start, length, word_score, pinned}, best_prefix};
+                        *ending = {best_score, context, next_lm_id, target_mod,
+                            {text, start, length, word_score, pinned}, best_prefix};
                     }
                 }
             };
@@ -174,10 +224,10 @@ public:
                     }
                 }
                 const double length_bonus = config_.length_bonus * static_cast<double>(word.syllable_length - 1);
-                extend(word.text, word.syllable_length, word.log_prob, word.log_prob + length_bonus, false, edge_mod_ids);
+                extend(word.text, word.syllable_length, word.log_prob, length_bonus, false, edge_mod_ids);
             }
 
-            if (!matched) extend(syllables[start].to_string(), 1, -25.0, -25.0, false, kNoMods);
+            if (!matched) extend(syllables[start].to_string(), 1, -25.0, 0.0, false, kNoMods);
         }
 
         if (paths.back().empty()) return {};
@@ -205,6 +255,38 @@ public:
             }
         }
         return result;
+    }
+
+    // 候選清單雙向語境評分（整合統計 Bigram 與語法守衛規則）
+    double score_candidate_in_context(
+        std::string_view previous,
+        std::string_view candidate,
+        std::string_view next,
+        double candidate_log_prob
+    ) const {
+        double score = candidate_log_prob;
+        if (bigram_lm_ != nullptr && !bigram_lm_->empty() &&
+            config_.bigram_lambda > 0.0 && config_.bigram_lambda < 1.0) {
+            const double log_l = std::log(config_.bigram_lambda);
+            const double log_1ml = std::log(1.0 - config_.bigram_lambda);
+            if (!previous.empty()) {
+                const float p_prev = bigram_lm_->lookup_prob(previous, candidate);
+                if (p_prev > 0.0f) {
+                    score = log_add_exp(candidate_log_prob + log_1ml, std::log(static_cast<double>(p_prev)) + log_l);
+                } else {
+                    score = candidate_log_prob + log_1ml;
+                }
+            }
+            if (!next.empty()) {
+                const float p_next = bigram_lm_->lookup_prob(candidate, next);
+                if (p_next > 0.0f) {
+                    score += std::log(static_cast<double>(p_next) * config_.bigram_lambda + 1e-4) - std::log(1e-4);
+                }
+            }
+        }
+        score += compute_transition_score(previous, candidate);
+        score += compute_transition_score(candidate, next);
+        return score;
     }
 
     static double compute_transition_score(std::string_view previous, std::string_view current) {
@@ -280,8 +362,9 @@ private:
             {"過", {{4.5, {"得"}}}},
             {"看", {{4.5, {"得"}}}},
             {"再", {{5.5, {"見", "說", "來", "次", "度", "試", "做", "想", "去", "給", "生", "開", "會", "加"}}}},
-            {"在", {{-5.0, {"見", "次", "度"}},
+            {"在", {{-5.0, {"見", "次", "度", "去"}},
                     {4.0, {"哪", "這", "那", "線", "家", "於", "場", "地", "國", "校"}}}},
+            {"我在", {{-5.0, {"去", "去看看"}}}},
             {"已", {{5.0, {"經", "成", "有", "達", "如", "無", "過", "定", "婚", "逝"}}}},
             {"以", {{4.5, {"為", "前", "後", "及", "便", "免", "往", "來", "致"}}, {-6.0, {"經"}}}},
             {"作", {{4.0, {"為", "品", "用", "風", "者", "戰", "業", "文", "家", "曲"}}}},
@@ -298,8 +381,16 @@ private:
         return rules;
     }
 
+    static double log_add_exp(double a, double b) {
+        if (a < b) std::swap(a, b);
+        const double diff = b - a;
+        if (diff < -40.0) return a;
+        return a + std::log1p(std::exp(diff));
+    }
+
     const ZhuyinTrie& trie_;
     ViterbiConfig config_;
+    const BigramLM* bigram_lm_ = nullptr;
 };
 
 } // namespace eime

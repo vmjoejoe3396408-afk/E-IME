@@ -16,13 +16,15 @@ struct WordCandidate {
     std::string text;
     uint32_t base_frequency = 0;
     uint32_t user_boost = 0;      // 來自使用者個人學習 / 跨裝置同步的增量詞頻
-    double log_prob = -100.0;     // log((base + user_boost * K) / total_freq)
+    double log_prob = -100.0;     // log(effective_frequency / total_freq)
     size_t syllable_length = 0;   // 此詞佔用的音節數
     int manual_rank = -1; // Per-reading candidate order, independent of frequency.
 
     uint64_t effective_frequency() const {
-        // 使用者主動選過的詞給予顯著加權 (1 次選字相當於基礎詞頻 +250,000)
-        return static_cast<uint64_t>(base_frequency) + static_cast<uint64_t>(user_boost) * 250000ULL;
+        // A single choice is weak evidence. Repeated choices still accumulate
+        // without letting old, large counts grow linearly over time.
+        const auto learned = static_cast<uint64_t>(75'000.0 * std::sqrt(user_boost));
+        return static_cast<uint64_t>(base_frequency) + learned;
     }
 
     bool operator<(const WordCandidate& other) const {

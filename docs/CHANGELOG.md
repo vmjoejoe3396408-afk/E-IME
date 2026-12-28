@@ -6,6 +6,12 @@
 
 ## [Unreleased] — master
 
+- 2026-12-02：主線新增通用**外部模糊／觸控鍵盤橋接（`EIME_ExternalBridge_v1`）**、**錨定外部組字區段**與外部模式**依注音聲調分欄之標題選字表**：
+  - 新增 `tsf/external_bridge.h` 定義本機 `WM_COPYDATA`（搭配 `ChangeWindowMessageFilterEx`）通用協定，支援 `SetZhuyin (1)`、`SetText (2)`、`Commit (3)`、`Cancel (4)`、`Ping (5)`、`Seal (6)`、`InsertLiteral (7)` 與 `QueryState (8)`（回傳 `1=Idle / 2=Composing / 3=CandidateOpen`，供外部鍵盤即時暫停數字列注音）；由 `tsf/text_service.cpp` 建立每進程 `HWND_MESSAGE` 橋接窗對接前景活躍 E-IME 實例。
+  - `engine/include/zhuyin.h` 新增 `parse_pending_zhuyin()`，`engine/include/input_state_machine.h` 新增錨定外部區段（`splice_external_span()`、`seal_external_span()`、`insert_external_literal()`）與 `external_fuzzy_mode_` 標記（實體鍵盤路徑完全不變）：外部同步只更新游標處之活動區段 `[ext_span_start_, ext_span_start_ + ext_span_len_)` 並自動維護前後既有音節與 `pins_` 偏移，徹底消除移回句中插入、選字後續打、句中插標點／空格／英文或貼上時的強制提前上屏，且退格清光活動區段不會誤刪其餘組字。
+  - 處於 `external_fuzzy_mode_` 時，外部注音同步會確保狀態機位於中文模式（避免 `1–9` 選字落入英文直出），按 `↓` 開啟候選窗會自動展開**依不同注音聲調分欄之選字表**（最多 4 欄：原讀音欄 ＋ 可選 `異調詞` 欄 ＋ 其餘聲調單字欄），並於 `ui/candidate_window.{h,cpp}` 繪製 `26px` 欄位注音標題（高亮標示目前活躍欄與細垂直分隔線）；選取跨聲調候選時自動略過 `record_learning`，不汙染實體鍵盤的精確學習權重。
+  - 補齊 `tests/tsf_input.cpp` 外部組字即時顯示、依注音分欄選字與 `→`+`1–9` 選取、句中插入、選字鎖定後續打、跨邊界退格與組字內插標點／英文回歸測試，通過 CTest（`core` + `tsf_input`）、`verify-runtime.ps1`（13/13 允許檔）並以 `scripts/install.ps1 -UseExistingRegistration` 部署至本機版本目錄（DLL SHA-256 `69e15cde...dde653af`）。
+
 - 2026-11-13：新增候選右鍵的同音候選置頂／上移／下移與恢復自動排序；新增原生私人詞庫視窗，可從組字預覽選取範圍、自動帶入注音並造詞，亦可改詞／改讀音及刪詞。私人資料獨立保存於本機，採跨程序讀取合併與暫存替換，原詞庫及舊學習日誌不搬移。新增持久化、四程序併寫、失敗保留、刪詞不復活、執行中 TSF 重載與原生介面回歸測試。
 
 - 2026-11-13：候選窗開啟時忽略單按 Shift 的中英切換，保留候選清單，避免後續數字／Enter 變成英文輸入或直接提交。新增核心與 TSF 的候選期間 Shift、數字選字及 Enter 選字回歸測試。

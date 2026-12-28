@@ -20,7 +20,7 @@ ctest --test-dir build -C Release --output-on-failure
 | `sync_journal` | [sync_journal.cpp](../tests/sync_journal.cpp) | 同機多實例、壓縮、重啟、舊格式、半行、失敗寫入、計數上限及 800 筆並行學習 |
 | `stress` | [stress_suite.cpp](stress_suite.cpp) | 22,000 次擊鍵、8 執行緒日誌、40 音節解碼、繁簡轉換及 5,000 次隨機輸入 |
 | `tsf_lifecycle` | [tsf_lifecycle.cpp](../tests/tsf_lifecycle.cpp) | 25 次載入／卸載、500 組提交／取消、顯示屬性生命週期及過期回呼 |
-| `tsf_input` | [tsf_input.cpp](../tests/tsf_input.cpp) | 小鍵盤、標點與修飾鍵快照、FIFO 提交、重選、底線、UTF-16 及右側繁簡快捷鍵 |
+| `tsf_input` | [tsf_input.cpp](../tests/tsf_input.cpp) | 小鍵盤、標點與修飾鍵快照、FIFO 提交、重選、底線、UTF-16、右側繁簡快捷鍵、外部組字橋接、錨定區段句中插入／跨邊界退格與依注音聲調分欄選字 |
 | `private_ui` | [user_dictionary_ui.cpp](../tests/user_dictionary_ui.cpp) | 原生造詞視窗、UTF-16 選取範圍、注音帶入、按鈕儲存、清單回填與控制項邊界 |
 
 [run_test.cmake](../tests/run_test.cmake) 每次建立獨立資料副本及受測 DLL，私人詞庫另放在本機暫存目錄，以便驗證實際檔案鎖定與替換語意；成功後清理該次目錄，失敗時保留兩處路徑供檢查。使用 CTest 可避免舊學習紀錄改變候選順位，也不會讀寫使用者的實際日誌或私人詞庫。

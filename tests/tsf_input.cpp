@@ -2,6 +2,7 @@
 #include <msctf.h>
 #include <iostream>
 #include "../tsf/guids.h"
+#include "../tsf/external_bridge.h"
 #include "../testbench/mock_tsf.h"
 #include "../engine/include/input_state_machine.h"
 #include "../engine/include/dict_loader.h"
@@ -459,7 +460,88 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(context->range()->current_text() == prefix + L"妳");
         CHECK(SUCCEEDED(key(sink, context, VK_RETURN)));
     }
+    // Universal External Composition Bridge (WM_COPYDATA -> live TSF inline composition)
+    {
+        auto send_ext = [](HWND hwnd, eime::ExternalBridgeAction act, const std::string& s1, const std::string& s2 = "") -> LRESULT {
+            eime::ExternalBridgePacketHeader hdr{};
+            hdr.magic = eime::EXT_BRIDGE_MAGIC;
+            hdr.version = eime::EXT_BRIDGE_VERSION;
+            hdr.action = static_cast<uint8_t>(act);
+            hdr.flags = 0;
+            hdr.len1 = static_cast<uint32_t>(s1.size());
+            hdr.len2 = static_cast<uint32_t>(s2.size());
+            std::vector<uint8_t> buf;
+            buf.reserve(sizeof(hdr) + s1.size() + s2.size());
+            const auto* hb = reinterpret_cast<const uint8_t*>(&hdr);
+            buf.insert(buf.end(), hb, hb + sizeof(hdr));
+            buf.insert(buf.end(), s1.begin(), s1.end());
+            buf.insert(buf.end(), s2.begin(), s2.end());
+            COPYDATASTRUCT cds{};
+            cds.dwData = eime::EXT_BRIDGE_MAGIC;
+            cds.cbData = static_cast<DWORD>(buf.size());
+            cds.lpData = buf.data();
+            return SendMessageW(hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds));
+        };
+        HWND bridge_hwnd = nullptr;
+        DWORD cur_tid = GetCurrentThreadId();
+        for (HWND w = nullptr; (w = FindWindowExW(HWND_MESSAGE, w, eime::EXT_BRIDGE_WND_CLASS, nullptr)) != nullptr;) {
+            if (GetWindowThreadProcessId(w, nullptr) == cur_tid) { bridge_hwnd = w; break; }
+        }
+        CHECK(bridge_hwnd != nullptr);
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::Ping, "") == 1);
+
+        auto prefix = context->range()->current_text();
+        // 1. Live partial Zhuyin ("ㄇㄧㄥˊ" + pending "ㄊㄧ") -> underlined inline composition
+        //    (single syllable decodes to top homophone e.g. 名/明 + pending ㄊㄧ)
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::SetZhuyin, "ㄇㄧㄥˊ", "ㄊㄧ") == 1);
+        CHECK(context->composition() && !context->composition()->is_ended());
+        CHECK(context->range()->current_text().size() == prefix.size() + 3);
+        CHECK(context->range()->current_text().ends_with(L"ㄊㄧ"));
+        // 2. Next tap resolves full phrase ("ㄇㄧㄥˊ ㄊㄧㄢ") in place using E-IME Viterbi (名ㄊㄧ -> 明天!)
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::SetZhuyin, "ㄇㄧㄥˊ ㄊㄧㄢ", "") == 1);
+        CHECK(context->composition() && !context->composition()->is_ended());
+        CHECK(context->range()->current_text() == prefix + L"明天");
+        CHECK(context->property()->end - context->property()->start == 2);
+        // 3. Commit via external bridge ends composition cleanly with zero extra newline
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::Commit, "") == 1);
+        CHECK(context->composition()->is_ended());
+        CHECK(context->range()->current_text() == prefix + L"明天");
+
+        // 4. External Zhuyin handoff to E-IME native candidate window (Down -> 1 -> Enter)
+        //    plus tone-relaxed candidate verification (ㄉㄠˋ includes ㄉㄠˇ 島/導 in external fuzzy mode)
+        prefix = context->range()->current_text();
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::SetZhuyin, "ㄐㄧㄡˇ ㄉㄧㄢˇ ㄅㄢˋ", "") == 1);
+        CHECK(context->composition() && !context->composition()->is_ended());
+        CHECK(SUCCEEDED(key(sink, context, VK_DOWN)));
+        CHECK(SUCCEEDED(key(sink, context, '1')));
+        CHECK(context->composition() && !context->composition()->is_ended());
+        CHECK(SUCCEEDED(key(sink, context, VK_RETURN)));
+        CHECK(context->composition()->is_ended());
+
+        // 5. External literal text (fuzzy English) + Cancel clears inline composition cleanly
+        prefix = context->range()->current_text();
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::SetText, "hello") == 1);
+        CHECK(context->composition() && !context->composition()->is_ended());
+        CHECK(context->range()->current_text() == prefix + L"hello");
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::Cancel, "") == 1);
+        CHECK(context->composition()->is_ended());
+        CHECK(context->range()->current_text() == prefix);
+
+        // 6. Explicit override commit text
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::SetText, "helo") == 1);
+        CHECK(send_ext(bridge_hwnd, eime::ExternalBridgeAction::Commit, "hello ") == 1);
+        CHECK(context->composition()->is_ended());
+        CHECK(context->range()->current_text() == prefix + L"hello ");
+    }
     CHECK(SUCCEEDED(tip->Deactivate()));
+    {
+        DWORD cur_tid = GetCurrentThreadId();
+        HWND leftover = nullptr;
+        for (HWND w = nullptr; (w = FindWindowExW(HWND_MESSAGE, w, eime::EXT_BRIDGE_WND_CLASS, nullptr)) != nullptr;) {
+            if (GetWindowThreadProcessId(w, nullptr) == cur_tid) { leftover = w; break; }
+        }
+        CHECK(leftover == nullptr);
+    }
     tip->Release(); context->Release(); mgr->Release();
     CHECK(unload() == S_OK);
     CHECK(FreeLibrary(dll));
@@ -508,6 +590,91 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(sm.process_key(' ', out));
     CHECK(out.empty() && sm.state() == eime::EngineState::Composing);
     CHECK(sm.get_display_line() == "你好 ");
+    // Tone-grouped candidate columns in external fuzzy mode:
+    // Each column corresponds to a distinct Zhuyin reading/tone with clear column headers
+    // (e.g. [ㄕˋ] | [ㄕˊ] | [ㄕ] | [ㄕˇ]), auto-expanded on DownArrow, and RightArrow + 1-9 picks cleanly!
+    sm.reset();
+    sm.set_mode(eime::InputMode::English);
+    CHECK(sm.set_external_zhuyin("ㄕˋ", ""));
+    CHECK(sm.mode() == eime::InputMode::Chinese);
+    CHECK(sm.process_special_key(eime::SpecialKey::DownArrow, out));
+    CHECK(sm.state() == eime::EngineState::CandidateOpen);
+    CHECK(sm.is_expanded());
+    {
+        auto headers = sm.current_page_column_headers();
+        CHECK(headers.size() >= 3);
+        CHECK(headers[0] == "ㄕˋ");
+        auto page1 = sm.current_page_candidates();
+        CHECK(page1.size() >= 18);
+        CHECK(page1[0].text == "是");
+        // Column 1 should be a different tone of ㄕ (e.g. ㄕˊ with 時/實/十)
+        CHECK(headers[1] != "ㄕˋ");
+        CHECK(!page1[9].text.empty());
+        // RightArrow moves active selection into Column 1, then '1' selects top char of Column 1
+        CHECK(sm.process_special_key(eime::SpecialKey::RightArrow, out));
+        CHECK(sm.selected_in_page() == 9);
+        const std::string expected_col1_top = page1[9].text;
+        CHECK(sm.process_key('1', out));
+        CHECK(sm.get_display_line() == expected_col1_top);
+    }
+    sm.reset();
+    CHECK(sm.set_external_zhuyin("ㄉㄠˇ ㄌㄧˇ", ""));
+    CHECK(sm.process_special_key(eime::SpecialKey::DownArrow, out));
+    CHECK(sm.state() == eime::EngineState::CandidateOpen);
+    CHECK(sm.is_expanded());
+    {
+        auto headers = sm.current_page_column_headers();
+        auto page1 = sm.current_page_candidates();
+        int phrase_col = -1;
+        for (size_t c = 0; c < headers.size(); ++c) {
+            if (headers[c] == "異調詞") { phrase_col = static_cast<int>(c); break; }
+        }
+        CHECK(phrase_col == 1);
+        int daoli_row = -1;
+        for (int r = 0; r < 9; ++r) {
+            size_t idx = static_cast<size_t>(phrase_col * 9 + r);
+            if (idx < page1.size() && page1[idx].text == "道理") { daoli_row = r; break; }
+        }
+        CHECK(daoli_row >= 0);
+        CHECK(sm.process_special_key(eime::SpecialKey::RightArrow, out));
+        CHECK(sm.selected_in_page() == 9);
+        CHECK(sm.process_key(static_cast<char>('1' + daoli_row), out));
+        CHECK(sm.get_display_line() == "道理");
+        // Continuing to type after picking a candidate MUST stay in the SAME composition
+        // without forcing a commit and MUST preserve the pinned candidate!
+        CHECK(sm.set_external_zhuyin("ㄏㄣˇ ㄐㄧㄢˇ ㄉㄢ", ""));
+        CHECK(sm.state() == eime::EngineState::Composing);
+        CHECK(sm.get_display_line() == "道理很簡單");
+    }
+    // Classic mid-sentence insertion WITHOUT forced commit:
+    // Type 我想要吃飯 -> move cursor left 4 times (我|想要吃飯) -> insert 今天 -> 我今天想要吃飯 (still Composing!)
+    sm.reset();
+    CHECK(sm.set_external_zhuyin("ㄨㄛˇ ㄒㄧㄤˇ ㄧㄠˋ ㄔ ㄈㄢˋ", ""));
+    CHECK(sm.get_display_line() == "我想要吃飯");
+    sm.seal_external_span();
+    for (int i = 0; i < 4; ++i) CHECK(sm.process_special_key(eime::SpecialKey::LeftArrow, out));
+    CHECK(sm.set_external_zhuyin("", "ㄐㄧ"));
+    CHECK(sm.state() == eime::EngineState::Composing);
+    CHECK(sm.get_display_line() == "我ㄐㄧ想要吃飯");
+    CHECK(sm.set_external_zhuyin("ㄐㄧㄣ ㄊㄧㄢ", ""));
+    CHECK(sm.state() == eime::EngineState::Composing);
+    CHECK(sm.get_display_line() == "我今天想要吃飯");
+    // Backspacing the entire newly inserted span to empty MUST preserve surrounding 我想要吃飯!
+    CHECK(sm.set_external_zhuyin("", ""));
+    CHECK(sm.state() == eime::EngineState::Composing);
+    CHECK(sm.get_display_line() == "我想要吃飯");
+    // Inserting punctuation & English text mid-composition MUST stay inside composition without committing!
+    CHECK(sm.process_special_key(eime::SpecialKey::End, out));
+    CHECK(sm.insert_external_literal("，"));
+    CHECK(sm.state() == eime::EngineState::Composing);
+    CHECK(sm.get_display_line() == "我想要吃飯，");
+    CHECK(sm.set_external_text("test"));
+    CHECK(sm.state() == eime::EngineState::Composing);
+    CHECK(sm.get_display_line() == "我想要吃飯，test");
+    sm.seal_external_span();
+    CHECK(sm.set_external_zhuyin("ㄧˊ ㄒㄧㄚˋ", ""));
+    CHECK(sm.state() == eime::EngineState::Composing);
+    CHECK(sm.get_display_line() == "我想要吃飯，test一下");
     CoUninitialize();
     std::cout << "PASS: non-Zhuyin literals at idle/caret and candidate selection, queued symbol/space ordering, numpad digits at caret with underline and queued-commit ordering, repeated Ctrl+comma (left/right held Ctrl and event snapshot), repeated candidate selection, FIFO burst (200 commits), English commit ordering, persistent underline, comma caret, Shift+1, discard phonetics, UTF-16 mixed buffer" << std::endl;
     return 0;

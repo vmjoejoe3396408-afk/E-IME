@@ -1,5 +1,7 @@
 #include <iostream>
+#include <cstdio>
 #include <string>
+#include <string_view>
 #include <chrono>
 #include <vector>
 #include <filesystem>
@@ -15,6 +17,74 @@
 #include "engine/include/dict_loader.h"
 #include "engine/include/input_state_machine.h"
 #include "sync/include/sync_journal.h"
+
+namespace {
+
+std::string json_escape(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[7];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+void run_decode_stdin(eime::ZhuyinTrie& trie, const eime::ViterbiDecoder& decoder) {
+    std::cout << "READY" << std::endl;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        auto start = std::chrono::high_resolution_clock::now();
+        eime::InputStateMachine sm(trie, decoder, nullptr);
+        std::string committed;
+        for (char c : line) {
+            std::string out;
+            sm.process_key(c, out);
+            if (!out.empty()) {
+                committed += out;
+            }
+        }
+        std::string live_preview = committed + sm.get_display_line();
+        std::string syllables;
+        for (size_t i = 0; i < sm.committed_syllables().size(); ++i) {
+            if (i > 0) syllables.push_back(' ');
+            syllables += sm.committed_syllables()[i].to_string();
+        }
+        std::string tail_out;
+        sm.process_key('\r', tail_out);
+        if (!tail_out.empty()) {
+            committed += tail_out;
+        }
+        auto end = std::chrono::high_resolution_clock::now();
+        auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
+
+        std::cout << "{\"ok\":true,\"text\":\"" << json_escape(committed)
+                  << "\",\"preview\":\"" << json_escape(live_preview)
+                  << "\",\"syllables\":\"" << json_escape(syllables)
+                  << "\",\"elapsed_us\":" << elapsed_us << "}" << std::endl;
+    }
+}
+
+} // namespace
 
 void run_automated_benchmark(eime::ZhuyinTrie& trie, const eime::ViterbiDecoder& decoder, eime::SyncJournal* journal) {
     std::cout << "\n=== [E-IME (Enhanced IME)] 執行自動化基準與選詞測試 ===" << std::endl;
@@ -132,23 +202,65 @@ int main(int argc, char* argv[]) {
     SetConsoleCP(CP_UTF8);
 #endif
 
-    std::cout << "[E-IME] 初始化核心語言引擎與跨裝置同步層..." << std::endl;
-
     eime::ZhuyinTrie trie;
+    eime::BigramLM bigram_lm;
     std::string dict_path = "data/core_dict.txt";
+    std::string bigram_path;
+    bool disable_bigram = false;
     bool non_interactive = false;
+    bool decode_stdin = false;
+    eime::ViterbiConfig viterbi_cfg;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--bench" || arg == "--test" || arg == "--no-interactive") {
             non_interactive = true;
+        } else if (arg == "--decode-stdin") {
+            decode_stdin = true;
+        } else if (arg == "--no-bigram") {
+            disable_bigram = true;
+        } else if (arg == "--bigram" && i + 1 < argc) {
+            bigram_path = argv[++i];
+        } else if (arg == "--lambda" && i + 1 < argc) {
+            viterbi_cfg.bigram_lambda = std::stod(argv[++i]);
+        } else if (arg == "--length-bonus" && i + 1 < argc) {
+            viterbi_cfg.length_bonus = std::stod(argv[++i]);
         } else if (!arg.empty() && arg[0] != '-') {
             dict_path = arg;
         }
     }
 
-    if (!eime::DictLoader::load_from_file(dict_path, trie)) {
-        if (!eime::DictLoader::load_from_file("../data/core_dict.txt", trie)) {
+    auto load_bigram_near = [&](const std::filesystem::path& loaded_dict, bool verbose) {
+        if (disable_bigram) return;
+        std::filesystem::path candidate = bigram_path.empty()
+            ? (loaded_dict.parent_path() / "bigram.txt")
+            : std::filesystem::path(bigram_path);
+        if (std::filesystem::exists(candidate)) {
+            bigram_lm.load_from_file(candidate, verbose);
+        }
+    };
+
+    if (decode_stdin) {
+        std::filesystem::path loaded_dict = dict_path;
+        if (!eime::DictLoader::load_from_file(loaded_dict, trie)) {
+            loaded_dict = "../data/core_dict.txt";
+            if (!eime::DictLoader::load_from_file(loaded_dict, trie)) {
+                std::cerr << "[E-IME] 致命錯誤：找不到系統詞庫檔案！" << std::endl;
+                return 1;
+            }
+        }
+        load_bigram_near(loaded_dict, true);
+        eime::ViterbiDecoder decoder(trie, viterbi_cfg, bigram_lm.empty() ? nullptr : &bigram_lm);
+        run_decode_stdin(trie, decoder);
+        return 0;
+    }
+
+    std::cout << "[E-IME] 初始化核心語言引擎與跨裝置同步層..." << std::endl;
+
+    std::filesystem::path loaded_dict = dict_path;
+    if (!eime::DictLoader::load_from_file(loaded_dict, trie)) {
+        loaded_dict = "../data/core_dict.txt";
+        if (!eime::DictLoader::load_from_file(loaded_dict, trie)) {
             std::cerr << "[E-IME] 致命錯誤：找不到系統詞庫檔案！" << std::endl;
             return 1;
         }
@@ -156,6 +268,7 @@ int main(int argc, char* argv[]) {
     } else {
         eime::DictLoader::load_from_file("data/custom_words.txt", trie, false);
     }
+    load_bigram_near(loaded_dict, true);
 
     eime::SyncJournal journal("data/sync");
     size_t synced = journal.sync_all_devices(trie);
@@ -163,7 +276,7 @@ int main(int argc, char* argv[]) {
         std::cout << "[eime::SyncJournal] 已從跨裝置增量日誌載入 " << synced << " 筆個人詞頻紀錄" << std::endl;
     }
 
-    eime::ViterbiDecoder decoder(trie);
+    eime::ViterbiDecoder decoder(trie, viterbi_cfg, bigram_lm.empty() ? nullptr : &bigram_lm);
 
     run_automated_benchmark(trie, decoder, &journal);
 

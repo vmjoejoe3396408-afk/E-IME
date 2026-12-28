@@ -15,6 +15,13 @@ BASE_URL = f"https://raw.githubusercontent.com/chewing/libchewing-data/{UPSTREAM
 TSI_URL = f"{BASE_URL}/tsi.csv"
 WORD_URL = f"{BASE_URL}/word.csv"
 
+def scale_frequency(freq):
+    # Keep the existing low-frequency scale and compress the high-frequency
+    # tail with a smaller positive slope so distinct counts remain distinct.
+    shoulder = 4_497
+    return 500 + 200 * min(freq, shoulder) + 10 * max(0, freq - shoulder)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent.parent / "data" / "core_dict.txt")
@@ -51,8 +58,7 @@ def main():
             if not word or not zhuyin:
                 continue
 
-            # 保留真實語料之 Zipf 詞頻動態範圍（最高 900,000，避免過高底線壓平罕詞與常詞差異）
-            scaled_freq = min(900000, 500 + freq * 200)
+            scaled_freq = scale_frequency(freq)
             key = (word, zhuyin)
             if key not in entries or entries[key] < scaled_freq:
                 entries[key] = scaled_freq

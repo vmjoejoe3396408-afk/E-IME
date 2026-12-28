@@ -91,6 +91,11 @@ bool CandidateWindow::create(HINSTANCE hInstance) {
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft JhengHei UI"
     );
+    font_hdr_ = CreateFontW(
+        -14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft JhengHei UI"
+    );
 
     return true;
 }
@@ -104,6 +109,7 @@ void CandidateWindow::destroy() {
     if (font_cand_) { DeleteObject(font_cand_); font_cand_ = nullptr; }
     if (font_num_)  { DeleteObject(font_num_);  font_num_  = nullptr; }
     if (font_toast_) { DeleteObject(font_toast_); font_toast_ = nullptr; }
+    if (font_hdr_)  { DeleteObject(font_hdr_);  font_hdr_  = nullptr; }
     if (!class_name_.empty()) {
         UnregisterClassW(class_name_.c_str(), instance_);
         class_name_.clear();
@@ -135,7 +141,8 @@ void CandidateWindow::update_content(
     size_t selected_index,
     size_t current_page,
     size_t total_pages,
-    bool is_simplified
+    bool is_simplified,
+    const std::vector<std::string>& column_headers
 ) {
     if (hwnd_) KillTimer(hwnd_, 999);
     is_toast_ = false;
@@ -144,6 +151,13 @@ void CandidateWindow::update_content(
     for (const auto& c : page_candidates) {
         cand_texts_.push_back(utf8_to_wide(c.text));
     }
+    col_headers_.clear();
+    bool any_header = false;
+    for (const auto& h : column_headers) {
+        if (!h.empty()) any_header = true;
+        col_headers_.push_back(utf8_to_wide(h));
+    }
+    if (!any_header) col_headers_.clear();
     selected_idx_ = selected_index;
     current_page_ = current_page;
     total_pages_ = total_pages;
@@ -162,20 +176,44 @@ void CandidateWindow::recalculate_layout() {
 
     int candidate_width = 0;
     for (const auto& ct : cand_texts_) {
+        if (ct.empty()) continue;
         SIZE csz = {0, 0};
         GetTextExtentPoint32W(hdc, ct.c_str(), static_cast<int>(ct.size()), &csz);
         candidate_width = std::max(candidate_width, static_cast<int>(csz.cx));
+    }
+    if (!col_headers_.empty()) {
+        SelectObject(hdc, font_hdr_ ? font_hdr_ : font_num_);
+        for (const auto& h : col_headers_) {
+            if (h.empty()) continue;
+            SIZE hsz = {0, 0};
+            GetTextExtentPoint32W(hdc, h.c_str(), static_cast<int>(h.size()), &hsz);
+            candidate_width = std::max(candidate_width, static_cast<int>(hsz.cx) + 4);
+        }
     }
 
     SelectObject(hdc, old_font);
     ReleaseDC(hwnd_, hdc);
 
-    const int num_cols = std::max(1, static_cast<int>((cand_texts_.size() + 8) / 9));
+    int num_cols = std::max(1, static_cast<int>((cand_texts_.size() + 8) / 9));
+    int rows = std::min(9, static_cast<int>(cand_texts_.size()));
+    if (!col_headers_.empty()) {
+        // Trim trailing completely empty columns on overflow pages
+        int visible_cols = 0;
+        int max_row = 0;
+        for (size_t i = 0; i < cand_texts_.size(); ++i) {
+            if (!cand_texts_[i].empty()) {
+                visible_cols = std::max(visible_cols, static_cast<int>(i / 9) + 1);
+                max_row = std::max(max_row, static_cast<int>(i % 9) + 1);
+            }
+        }
+        num_cols = std::max(1, visible_cols);
+        rows = std::max(1, max_row);
+    }
+    const int header_h = col_headers_.empty() ? 0 : 26;
     const int col_width = std::max(96, candidate_width + 16);
-    const int rows = std::min(9, static_cast<int>(cand_texts_.size()));
     // One shared row-number gutter; all candidate columns use the same width.
     width_ = 2 + 24 + num_cols * col_width;
-    height_ = 4 + rows * 30 + (total_pages_ > 1 ? 20 : 2);
+    height_ = 4 + header_h + rows * 30 + (total_pages_ > 1 ? 20 : 2);
 }
 
 void CandidateWindow::show_at(int screen_x, int screen_y) {
@@ -220,13 +258,22 @@ bool CandidateWindow::is_visible() const {
 }
 
 size_t CandidateWindow::hit_test(int x, int y) const {
-    if (is_toast_ || x < 1 || x >= width_ - 1 || y < 2) return static_cast<size_t>(-1);
-    const int columns = std::max(1, static_cast<int>((cand_texts_.size() + 8) / 9));
+    const int header_h = col_headers_.empty() ? 0 : 26;
+    if (is_toast_ || x < 1 || x >= width_ - 1 || y < 2 + header_h) return static_cast<size_t>(-1);
+    int columns = std::max(1, static_cast<int>((cand_texts_.size() + 8) / 9));
+    if (!col_headers_.empty()) {
+        int visible_cols = 0;
+        for (size_t i = 0; i < cand_texts_.size(); ++i) {
+            if (!cand_texts_[i].empty()) visible_cols = std::max(visible_cols, static_cast<int>(i / 9) + 1);
+        }
+        columns = std::max(1, visible_cols);
+    }
     const int cell_width = (width_ - 26) / columns;
-    const int row = (y - 2) / 30;
+    const int row = (y - 2 - header_h) / 30;
     const int column = x < 25 ? 0 : (x - 25) / cell_width;
     const size_t index = static_cast<size_t>(column * 9 + row);
-    return row < 9 && column < columns && index < cand_texts_.size() ? index : static_cast<size_t>(-1);
+    return row < 9 && column < columns && index < cand_texts_.size() && !cand_texts_[index].empty()
+        ? index : static_cast<size_t>(-1);
 }
 
 CandidateCommand CandidateWindow::choose_menu(bool rankable, POINT position) {
@@ -288,18 +335,75 @@ void CandidateWindow::on_paint(HDC hdc, const RECT& rc) {
 
     const int item_h = 30;
     const int gutter = 24;
-    const int num_cols = std::max(1, static_cast<int>((cand_texts_.size() + 8) / 9));
+    const int header_h = col_headers_.empty() ? 0 : 26;
+    int num_cols = std::max(1, static_cast<int>((cand_texts_.size() + 8) / 9));
+    int rows = std::min(9, static_cast<int>(cand_texts_.size()));
+    if (!col_headers_.empty()) {
+        int visible_cols = 0;
+        int max_row = 0;
+        for (size_t i = 0; i < cand_texts_.size(); ++i) {
+            if (!cand_texts_[i].empty()) {
+                visible_cols = std::max(visible_cols, static_cast<int>(i / 9) + 1);
+                max_row = std::max(max_row, static_cast<int>(i % 9) + 1);
+            }
+        }
+        num_cols = std::max(1, visible_cols);
+        rows = std::max(1, max_row);
+    }
     const int col_width = (w - 2 - gutter) / num_cols;
+    const size_t active_col = selected_idx_ / 9;
     const size_t selected_row = selected_idx_ % 9;
-    const int rows = std::min(9, static_cast<int>(cand_texts_.size()));
+    const int body_top = 2 + header_h;
+    const int body_bottom = body_top + rows * item_h;
+
+    // Optional Zhuyin tone-grouped column headers (for external fuzzy touch keyboards)
+    if (!col_headers_.empty()) {
+        RECT hdr_bg = {1, 1, w - 1, 1 + header_h};
+        HBRUSH hbr = CreateSolidBrush(RGB(246, 248, 250));
+        FillRect(mem_dc, &hdr_bg, hbr);
+        DeleteObject(hbr);
+
+        for (int col = 0; col < num_cols; ++col) {
+            const int x = 1 + gutter + col * col_width;
+            RECT hcell = {x, 1, x + col_width, 1 + header_h};
+            const bool is_active_col = (static_cast<size_t>(col) == active_col);
+            if (is_active_col) {
+                HBRUSH act_br = CreateSolidBrush(RGB(224, 240, 255));
+                FillRect(mem_dc, &hcell, act_br);
+                DeleteObject(act_br);
+                RECT accent = {x, 1 + header_h - 2, x + col_width, 1 + header_h};
+                HBRUSH acc_br = CreateSolidBrush(RGB(0, 120, 212));
+                FillRect(mem_dc, &accent, acc_br);
+                DeleteObject(acc_br);
+            }
+            if (static_cast<size_t>(col) < col_headers_.size() && !col_headers_[col].empty()) {
+                SelectObject(mem_dc, font_hdr_ ? font_hdr_ : font_num_);
+                SetTextColor(mem_dc, is_active_col ? RGB(0, 90, 158) : RGB(96, 106, 118));
+                DrawTextW(mem_dc, col_headers_[col].c_str(), static_cast<int>(col_headers_[col].size()),
+                    &hcell, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+        }
+
+        HPEN div_pen = CreatePen(PS_SOLID, 1, RGB(218, 224, 232));
+        HGDIOBJ prev_pen = SelectObject(mem_dc, div_pen);
+        MoveToEx(mem_dc, 1, 1 + header_h, nullptr);
+        LineTo(mem_dc, w - 1, 1 + header_h);
+        for (int col = 1; col < num_cols; ++col) {
+            const int vx = 1 + gutter + col * col_width;
+            MoveToEx(mem_dc, vx, 1, nullptr);
+            LineTo(mem_dc, vx, body_bottom);
+        }
+        SelectObject(mem_dc, prev_pen);
+        DeleteObject(div_pen);
+    }
 
     // The row numbers apply to the active column, without repeating in each cell.
     SelectObject(mem_dc, font_num_);
     SetTextColor(mem_dc, RGB(32, 32, 32));
     for (int row = 0; row < rows; ++row) {
-        const int y = 2 + row * item_h;
+        const int y = body_top + row * item_h;
         RECT number_rc = {1, y, 1 + gutter, y + item_h};
-        if (static_cast<size_t>(row) == selected_row && selected_idx_ < cand_texts_.size()) {
+        if (static_cast<size_t>(row) == selected_row && selected_idx_ < cand_texts_.size() && !cand_texts_[selected_idx_].empty()) {
             HBRUSH brush = CreateSolidBrush(RGB(153, 204, 238));
             FillRect(mem_dc, &number_rc, brush);
             DeleteObject(brush);
@@ -309,11 +413,13 @@ void CandidateWindow::on_paint(HDC hdc, const RECT& rc) {
     }
 
     for (size_t i = 0; i < cand_texts_.size(); ++i) {
+        if (cand_texts_[i].empty()) continue;
         const int col = static_cast<int>(i / 9);
+        if (col >= num_cols) continue;
         const int row = static_cast<int>(i % 9);
         const int x = 1 + gutter + col * col_width;
-        const int y = 2 + row * item_h;
-        RECT cell = {x, y, x + col_width, y + item_h};
+        const int y = body_top + row * item_h;
+        RECT cell = {x + (col_headers_.empty() ? 0 : 1), y, x + col_width, y + item_h};
         if (i == selected_idx_) {
             HBRUSH brush = CreateSolidBrush(RGB(153, 204, 238));
             FillRect(mem_dc, &cell, brush);

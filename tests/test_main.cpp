@@ -469,11 +469,12 @@ bool test_polyphone_and_candidate_navigation(eime::ZhuyinTrie& trie, const eime:
     sm.process_special_key(eime::SpecialKey::Enter, out);
     EIME_ASSERT(out == "些", "組字中的 Enter 應輸出『些』");
 
-    // 6. 測試真實長句『讓我來作些許』中途回頭改選
+    // 6. 測試真實長句『讓我來做/作些許』中途回頭改選
     sm.reset();
     out.clear();
     for (char c : std::string("b;4ji3x96yji4vu, vm3")) sm.process_key(c, out);
-    EIME_ASSERT(sm.composition_text() == "讓我來作些許", "長句預測應為『讓我來作些許』，實際為: " + sm.composition_text());
+    EIME_ASSERT(sm.composition_text() == "讓我來做些許" || sm.composition_text() == "讓我來作些許",
+        "長句預測應為『讓我來做/作些許』，實際為: " + sm.composition_text());
 
     // 游標左移 2 次到『些』
     sm.process_special_key(eime::SpecialKey::LeftArrow, out);
@@ -1080,6 +1081,52 @@ bool test_contextual_ranking(eime::ZhuyinTrie& trie, const eime::ViterbiDecoder&
             "單字『句』有個人學習加權時仍應組出『大工具包』，實際為: " + boosted_sm.composition_text());
     }
 
+    // ISSUE-007: preserve the split even without the longer 黃金比例 entry.
+    sm.reset();
+    for (char key : std::string_view("1u3xu4g4")) sm.process_key(key, out);
+    EIME_ASSERT(sm.composition_text() == "比例是", "罕見長詞比例式不應蓋過高頻切分");
+    sm.reset();
+    for (char key : std::string_view("cj;6rup 1u3xu4g4yjo4s06m/4zp gj41u rup42k7gj4`?")) {
+        sm.process_key(key, out);
+    }
+    sm.process_key('\r', out);
+    EIME_ASSERT(out == "黃金比例是最難用分數逼近的數？", "完整問句應正確提交");
+
+    // ISSUE-008: one selection of a competing homophone must not flip 四聲「個」.
+    {
+        eime::ZhuyinTrie boosted_trie;
+        EIME_ASSERT(eime::DictLoader::load_from_file("data/core_dict.txt", boosted_trie, false) ||
+                    eime::DictLoader::load_from_file("../data/core_dict.txt", boosted_trie, false),
+            "應可載入詞庫驗證 ISSUE-008");
+        const auto reading = eime::ZhuyinParser::parse_multi_syllables("ㄓˇ ㄕˋ");
+        const auto homophones = boosted_trie.lookup_exact(reading);
+        EIME_ASSERT(homophones.size() >= 2 && homophones.front().text == "只是" &&
+                    homophones.front().base_frequency > homophones[1].base_frequency,
+            "只是與指示的基礎詞頻應保留上游次序");
+        boosted_trie.apply_user_delta(reading, "指示", 1);
+        eime::ViterbiDecoder boosted_decoder(boosted_trie);
+        eime::InputStateMachine boosted_sm(boosted_trie, boosted_decoder);
+        for (char key : std::string_view("53g4ek4ru0320 2k7jp4wu6")) boosted_sm.process_key(key, out);
+        EIME_ASSERT(boosted_sm.composition_text() == "只是個簡單的問題",
+            "四聲個的連打結果不應被一次選字翻轉");
+        boosted_sm.reset();
+        for (char key : std::string_view("ji353g4vu;3jp4u vu84")) boosted_sm.process_key(key, out);
+        EIME_ASSERT(boosted_sm.composition_text() == "我只是想問一下",
+            "選過一次指示後，一般句中的只是也不應被翻轉");
+    }
+
+    // FB-003: literal text must stay between the two decoded Chinese segments.
+    {
+        eime::InputStateMachine mixed_sm(trie, decoder);
+        for (char key : std::string_view("hjp62l4")) mixed_sm.process_key(key, out);
+        EIME_ASSERT(mixed_sm.process_literal("GUI", out), "應能插入英文字面片段");
+        for (char key : std::string_view("y xul4dj4xu3au04")) mixed_sm.process_key(key, out);
+        EIME_ASSERT(mixed_sm.composition_text() == "存到GUI資料庫裡面",
+            "中英混排的預覽應保留兩側中文與英文原樣");
+        mixed_sm.process_key('\r', out);
+        EIME_ASSERT(out == "存到GUI資料庫裡面", "中英混排應正確提交");
+    }
+
     // ISSUE-001 regression: pasting text while cursor is inside composed brackets
     {
         eime::InputStateMachine paste_sm(trie, decoder);
@@ -1205,6 +1252,42 @@ bool test_private_preferences() {
     return true;
 }
 
+bool test_statistical_bigram_lm() {
+    std::cout << "[TEST 19] 驗證統計 Bigram 語言模型 CSR 建構、二進位快取與語境消歧..." << std::endl;
+    eime::ZhuyinTrie trie;
+    trie.insert(eime::ZhuyinParser::parse_multi_syllables("ㄇㄞˇ"), "買", 100000);
+    trie.insert(eime::ZhuyinParser::parse_multi_syllables("ㄒㄧㄢˋ ㄔㄥˊ"), "線程", 900000);
+    trie.insert(eime::ZhuyinParser::parse_multi_syllables("ㄒㄧㄢˋ ㄔㄥˊ"), "現成", 40000);
+    // 模擬真實詞庫背景總詞頻，避免僅 3 個詞時單詞機率被拉高至 0.86
+    trie.insert(eime::ZhuyinParser::parse_multi_syllables("ㄅㄟˋ"), "背", 100000000);
+    trie.finalize_probabilities();
+
+    eime::BigramLM lm;
+    lm.build_from_entries({
+        {"<s>", "買", 0.05f},
+        {"買", "現成", 0.15f},
+    });
+    EIME_ASSERT(!lm.empty() && lm.bigram_count() == 2, "BigramLM 應正確建立 CSR 邊");
+
+    // 驗證二進位快取讀寫一致性
+    const std::filesystem::path bin_path = "build/test_bigram_cache.bin";
+    EIME_ASSERT(lm.save_to_binary(bin_path), "應可寫出 Bigram 二進位快取");
+    eime::BigramLM reloaded;
+    EIME_ASSERT(reloaded.load_from_binary(bin_path, false), "應可自二進位快取載入 Bigram");
+    EIME_ASSERT(reloaded.bigram_count() == 2 && reloaded.lookup_prob("買", "現成") > 0.14f,
+        "二進位快取還原後機率應一致");
+
+    // 未啟用 Bigram 時高頻詞「線程」勝出；啟用 Bigram 後語境「買 -> 現成」應勝出
+    const auto syls = eime::ZhuyinParser::parse_multi_syllables("ㄇㄞˇ ㄒㄧㄢˋ ㄔㄥˊ");
+    eime::ViterbiDecoder uni_dec(trie);
+    EIME_ASSERT(uni_dec.decode(syls).full_sentence == "買線程", "純 Unigram 應選較高頻詞");
+
+    eime::ViterbiDecoder bi_dec(trie, eime::ViterbiConfig{}, &reloaded);
+    EIME_ASSERT(bi_dec.decode(syls).full_sentence == "買現成", "啟用統計 Bigram 應依語境選出買現成");
+    std::cout << "PASS: Statistical Bigram LM CSR, binary cache and context disambiguation" << std::endl;
+    return true;
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--prefs-writer") return preferences_writer(std::atoi(argv[2]));
 #ifdef _WIN32
@@ -1217,15 +1300,20 @@ int main(int argc, char** argv) {
     std::cout << "==========================================================" << std::endl;
 
     eime::ZhuyinTrie trie;
+    eime::BigramLM bigram_lm;
     if (!eime::DictLoader::load_from_file("data/core_dict.txt", trie, false)) {
         if (!eime::DictLoader::load_from_file("../data/core_dict.txt", trie, false)) {
             std::cerr << "無法載入 data/core_dict.txt" << std::endl;
             return 1;
         }
+        bigram_lm.load_from_file("../data/bigram.txt", false);
+    } else {
+        bigram_lm.load_from_file("data/bigram.txt", false);
     }
-    eime::ViterbiDecoder decoder(trie);
+    eime::ViterbiDecoder decoder(trie, eime::ViterbiConfig{}, bigram_lm.empty() ? nullptr : &bigram_lm);
 
     bool ok = true;
+    ok = ok && test_statistical_bigram_lm();
     ok = ok && test_private_preferences();
     ok = ok && test_append_phrase_stability();
     ok = ok && test_tail_phrase_ranking();

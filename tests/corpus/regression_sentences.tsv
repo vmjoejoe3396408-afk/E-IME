@@ -32,10 +32,26 @@ PAT-017	ji32k72u04sl3	我的電腦	pattern-de	的/得 對照：我的
 PAT-018	su32k7vu;3z83	你的想法	pattern-de	的/得 對照：你的
 PAT-019	5k4u;42k7rm,62u/4	這樣的決定	pattern-de	的/得 對照：這樣的
 PAT-020	rm,62k7cp3cl3	覺得很好	pattern-de	得/的 對照：覺得很好
-REAL-001	183w8 ap71u04t/6hk4g4ru6	把他們變成測試集	real-user	實戰句：測試集
+REAL-001	183w8 ap71u04t/6hk4g4ru6	把它們變成測試集	real-user	實戰句：測試集（無生命指代「它們」）
 REAL-002	z03zj42u,6294562l4ru,3rm,6jp4wu6	反覆迭代直到解決問題	real-user	實戰句：反覆迭代直到解決問題
 REAL-003	ji3ap7vm ul4e/4hj/ au/62k7g.32j04	我們需要更聰明的手段	real-user	實戰句：更聰明的手段
 REAL-004	fm,4bp4jp4wu6m06up u3c.4yji4tj e932j/4	確認問題原因以後做出改動	real-user	實戰句：做出改動
 REAL-005	aj4fu061p32u42k71031p3g4yjo4vup 2k7a87	目前本地的版本是最新的嗎	real-user	實戰句：目前本地的版本是最新的嗎
 REAL-006	bj6eji3ru,6eji31j4xu3vu;32k7cj84ru.4wul6h0 gj4	如果結果不理想的話就調參數	real-user	實戰句：調參數
 REAL-007	5k4ek4d9 z8 eji4t/6	這個開發過程	real-user	實戰句：這個開發過程
+ISSUE-006	u32j6	已讀	issue
+ISSUE-007	cj;6rup 1u3xu4g4yjo4s06m/4zp gj41u rup42k7gj4	黃金比例是最難用分數逼近的數	issue
+ISSUE-008	53g4ek4ru0320 2k7jp4wu6	只是個簡單的問題	issue
+FB-001	y3j94u/6j;e 	紫外螢光	feedback
+FB-002	ck6dj3jo4u3j94	和苦味以外	feedback
+FB-003A	hjp62l4	存到	feedback
+FB-004	d9 ek4y3vu04t/6	開個子線程	feedback
+CTRL-001	284ru8 cl3	大家好	control
+CTRL-002	ru8 xu3	家裡	control
+CTRL-003	5j/ m6	終於	control
+CTRL-004	2k6gj4	得數	control
+CTRL-005	xu.6x03fu4	瀏覽器	anti-overfit	防止罕詞過度懲罰拆散多字詞
+CTRL-006	283d9 xu.6x03fu4d04d04	打開瀏覽器看看	anti-overfit	防止罕詞過度懲罰拆散多字詞
+CTRL-007	a93vu04t/62k7	買現成的	anti-overfit	防止「線程」壓過「現成」
+CTRL-008	u dk gj4	一棵樹	anti-overfit	防止單字「數」壓過「樹」
+CTRL-009	rup wu0 5p 2k7cp3dj4	今天真的很酷	anti-overfit	防止單字「庫」壓過「酷」

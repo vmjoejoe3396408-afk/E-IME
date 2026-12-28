@@ -31,7 +31,7 @@ flowchart TD
 | 組字狀態 | [input_state_machine.h](../engine/include/input_state_machine.h) | 游標、音節、literal 字元、候選分頁與模式切換 |
 | 詞庫載入 | [dict_loader.h](../engine/include/dict_loader.h) | UTF-8 TSV、中文路徑及二進位快取 |
 | 個人學習 | [sync_journal.h](../sync/include/sync_journal.h) | 每實例日誌、累計值合併及壓縮 |
-| Windows 整合 | [text_service.cpp](../tsf/text_service.cpp)、[register.cpp](../tsf/register.cpp) | TSF 回呼、組字範圍、登錄及游標座標 |
+| Windows 整合 | [text_service.cpp](../tsf/text_service.cpp)、[register.cpp](../tsf/register.cpp)、[external_bridge.h](../tsf/external_bridge.h) | TSF 回呼、組字範圍、登錄、游標座標與外部模糊鍵盤 `WM_COPYDATA` 橋接 |
 | 候選窗 | [candidate_window.cpp](../ui/candidate_window.cpp) | 無啟用浮窗、多欄繪製、頁碼及繁簡短暫提示 |
 
 ## 按鍵到組字
@@ -67,6 +67,14 @@ flowchart TD
 一般組字採 `TF_LS_SOLID` 實線，目標區段採粗實線。文字位置需在 UTF-8、UTF-16 與音節槽位之間轉換。候選窗位置優先參考 TSF 文字範圍，再回退至 Win32 caret 或作用中視窗座標。
 
 候選窗使用 `WS_EX_NOACTIVATE`、`SWP_NOACTIVATE` 與 `WM_MOUSEACTIVATE` 處理避免啟用浮窗；繪圖為 GDI 雙緩衝。目前使用無陰影直角細框、20px 候選字、30px 列高及最多四欄，共用左側序號以減少欄內留白；尚未採 DirectWrite／Direct2D，也沒有深色主題或使用者設定介面。模式提示使用獨立視窗，出現在滑鼠游標上方，由視窗計時器約 1.2 秒後隱藏；不共用候選窗的內容或計時器。窗體大小及高 DPI 顯示仍應實機檢查。
+
+## 外部模糊鍵盤橋接（EIME_ExternalBridge_v1）
+
+[external_bridge.h](../tsf/external_bridge.h) 定義了一套不綁定特定硬體的本機 `WM_COPYDATA` 外部輸入協定（視窗類別 `EIME_ExternalBridge_v1`，並透過 `ChangeWindowMessageFilterEx` 允許非提權宿主接收訊息）。每個啟用 E-IME 的宿主進程於 `EimeTextService::Activate()` 建立 `HWND_MESSAGE` 橋接窗，接受針對目前前景活躍實例的八種指令：`SetZhuyin (1)`、`SetText (2)`、`Commit (3)`、`Cancel (4)`、`Ping (5)`、`Seal (6)`（封裝目前活動外部區段但不提交）、`InsertLiteral (7)`（於游標處插入標點／空格並維持底線組字）與 `QueryState (8)`（回傳 `1=Idle / 2=Composing / 3=CandidateOpen`，供外部鍵盤即時同步選字窗狀態）。
+
+`InputStateMachine` 以**錨定外部區段**（`ext_span_active_`、`ext_span_start_`、`ext_span_len_`）管理外部輸入：`set_external_zhuyin()` 與 `set_external_text()` 皆透過 `splice_external_span()` 在目前 `cursor_idx_` 錨定並僅替換該區段，自動保留區段前後既有未確認音節與 `pins_` 手選鎖定偏移；任何方向鍵／選字／貼上／`Seal`／`InsertLiteral` 都會封裝該區段，讓句中插入、選字後續打、中英混排與跨區段退格全數保持在單一連續底線組字中而不強制提前上屏。
+
+外部輸入呼叫 `set_external_zhuyin()` 時會開啟 `external_fuzzy_mode_` 並切回 `InputMode::Chinese`（於 `reset()` 清除，實體鍵盤路徑完全不受影響）。處於該模式並按 `↓` 展開候選時，`open_candidates_at_cursor()` 會自動以**不同注音讀音分欄**（最多 4 欄、每欄對齊 9 列：第 0 欄為原讀音、若有雙字異調詞則獨立為 `異調詞` 欄、其餘欄位為各異聲調單字欄），並透過 `EditSnapshot::column_headers` 交由 `CandidateWindow` 繪製 `26px` 欄位注音標題列與細垂直分隔線（高亮活躍欄）；使用者選取跨聲調項（`tone_relaxed = true`）時自動略過 `record_learning`，確保精確聲調的學習日誌不被汙染。
 
 ## 詞庫與日誌
 
